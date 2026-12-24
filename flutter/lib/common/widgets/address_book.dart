@@ -20,6 +20,7 @@ import 'package:get/get.dart';
 import 'package:flex_color_picker/flex_color_picker.dart';
 
 import '../../common.dart';
+import '../../desktop/widgets/stage1_workspace.dart';
 import 'dialog.dart';
 import 'login.dart';
 
@@ -63,6 +64,13 @@ class _AddressBookState extends State<AddressBook> {
                   err: gFFI.abModel.currentAbPushError,
                   retry: null, // remove retry
                   close: () => gFFI.abModel.currentAbPushError.value = ''),
+              if (Stage1Workspace.of(context) != null &&
+                  !gFFI.abModel.currentAbLoading.value &&
+                  !gFFI.abModel.current.canWrite())
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Text(translate('Read-only')),
+                ),
               Expanded(
                 child: Obx(() => stateGlobal.isPortrait.isTrue
                     ? _buildAddressBookPortrait()
@@ -356,6 +364,21 @@ class _AddressBookState extends State<AddressBook> {
   }
 
   Widget _buildPeersViews() {
+    if (Stage1Workspace.of(context) != null) {
+      return Expanded(child: Obx(() {
+        final ab = gFFI.abModel;
+        if (ab.currentAbPeers.isEmpty && !ab.currentAbLoading.value &&
+            ab.abPullError.value.isEmpty &&
+            ab.currentAbPushError.value.isEmpty) {
+          return Center(child: Text(translate('Connect') == '连接'
+              ? '地址簿中没有设备' : 'No devices in this address book'));
+        }
+        return Align(
+          alignment: Alignment.topLeft,
+          child: AddressBookPeersView(menuPadding: widget.menuPadding),
+        );
+      }));
+    }
     return Expanded(
       child: Align(
           alignment: Alignment.topLeft,
@@ -512,9 +535,17 @@ class _AddressBookState extends State<AddressBook> {
         close();
       }
 
+      final windowsLayout = isWindows && !isWeb && !bind.isIncomingOnly() &&
+          !bind.isOutgoingOnly() && !bind.isCustomClient();
       double marginBottom = 4;
 
       row({required Widget label, required Widget input}) {
+        if (windowsLayout) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [label, input],
+          ).marginOnly(bottom: 8);
+        }
         makeChild(bool isPortrait) => Row(
               children: [
                 !isPortrait
@@ -556,11 +587,11 @@ class _AddressBookState extends State<AddressBook> {
                           controller: idController,
                           inputFormatters: [IDTextInputFormatter()],
                           decoration: InputDecoration(
-                              labelText: stateGlobal.isPortrait.isFalse
+                              labelText: stateGlobal.isPortrait.isFalse || windowsLayout
                                   ? null
                                   : translate('ID'),
                               errorText: errorMsg,
-                              errorMaxLines: 5),
+                              errorMaxLines: windowsLayout ? 12 : 5),
                         ).workaroundFreezeLinuxMint())),
                 row(
                   label: Text(
@@ -570,7 +601,7 @@ class _AddressBookState extends State<AddressBook> {
                   input: Obx(() => TextField(
                         controller: aliasController,
                         decoration: InputDecoration(
-                          labelText: stateGlobal.isPortrait.isFalse
+                          labelText: stateGlobal.isPortrait.isFalse || windowsLayout
                               ? null
                               : translate('Alias'),
                         ),
@@ -587,7 +618,7 @@ class _AddressBookState extends State<AddressBook> {
                           controller: passwordController,
                           obscureText: !passwordVisible,
                           decoration: InputDecoration(
-                            labelText: stateGlobal.isPortrait.isFalse
+                            labelText: stateGlobal.isPortrait.isFalse || windowsLayout
                                 ? null
                                 : translate('Password'),
                             suffixIcon: IconButton(
@@ -617,7 +648,7 @@ class _AddressBookState extends State<AddressBook> {
                         minLines: 1,
                         maxLength: 300,
                         decoration: InputDecoration(
-                          labelText: stateGlobal.isPortrait.isFalse
+                          labelText: stateGlobal.isPortrait.isFalse || windowsLayout
                               ? null
                               : translate('Note'),
                         ),
@@ -658,10 +689,18 @@ class _AddressBookState extends State<AddressBook> {
             if (!gFFI.abModel.current.isPersonal())
               Row(children: [
                 Icon(Icons.info, color: Colors.amber).marginOnly(right: 4),
-                Text(
-                  translate('share_warning_tip'),
-                  style: TextStyle(fontSize: 12),
-                )
+                if (windowsLayout)
+                  Expanded(
+                    child: Text(
+                      translate('share_warning_tip'),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  )
+                else
+                  Text(
+                    translate('share_warning_tip'),
+                    style: TextStyle(fontSize: 12),
+                  )
               ]).marginSymmetric(vertical: 10),
             // NOT use Offstage to wrap LinearProgressIndicator
             if (isInProgress) const LinearProgressIndicator(),

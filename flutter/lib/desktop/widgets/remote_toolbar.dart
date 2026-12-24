@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
+import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/shortcut_constants.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -22,6 +23,11 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../common/shared_state.dart';
 import './popup_menu.dart';
+import '../pages/desktop_home_page.dart' show DesktopHomePage;
+import 'stage1_home_style.dart';
+import 'stage1_quality_options.dart';
+import 'stage1_session_ui.dart';
+import 'stage1_toolbar_style.dart';
 import './kb_layout_type_chooser.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
@@ -460,6 +466,7 @@ class RemoteToolbar extends StatefulWidget {
 }
 
 class _RemoteToolbarState extends State<RemoteToolbar> {
+  late final _stage1 = DesktopHomePage.useStage1Shell;
   late Debouncer<int> _debouncerHide;
   bool _isCursorOverImage = false;
   final _fraction = 0.5.obs;
@@ -694,6 +701,20 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       if (hide.value) {
         return const SizedBox.shrink();
       }
+      if (_stage1 && widget.ffi.connType == ConnType.defaultConn) {
+        return Stage1FloatingToolbar(
+          collapsed: collapse.value,
+          onToggle: () {
+            widget.state.switchCollapse(widget.ffi.sessionId);
+            triggerAutoHide();
+          },
+          onDraggingChanged: (dragging) {
+            _dragging.value = dragging;
+            if (!dragging) triggerAutoHide();
+          },
+          buildBar: _sessionBar,
+        );
+      }
       final edge = _edge.value;
       final isHorizontal = _isHorizontalEdge(edge);
 
@@ -794,6 +815,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
             setFullscreen: _setFullscreen,
             setMinimize: _minimize,
             borderRadius: borderRadius,
+            stage1: _stage1 && collapse.isFalse,
           ),
         ),
       );
@@ -802,8 +824,10 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
 
   Widget _buildToolbar(
       BuildContext context, _ToolbarEdge edge, bool isHorizontal) {
+    final axis = isHorizontal ? Axis.horizontal : Axis.vertical;
     final List<Widget> toolbarItems = [];
     toolbarItems.add(_PinMenu(state: widget.state));
+    if (_stage1) toolbarItems.add(Stage1ToolbarDivider(axis: axis));
     toolbarItems.add(Obx(() {
       final privacyModeState = PrivacyModeState.find(widget.id);
       if ((privacyModeState.isEmpty ||
@@ -856,6 +880,21 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       toolbarItems.add(_VoiceCallMenu(id: widget.id, ffi: widget.ffi));
     }
     if (!isWeb) toolbarItems.add(_RecordMenu());
+    if (_stage1) {
+      final bar = Stage1SessionToolbar(
+        axis: axis,
+        actions: toolbarItems,
+        disconnect: _CloseMenu(id: widget.id, ffi: widget.ffi),
+      );
+      final handle = _buildDraggableCollapse(context, edge, isHorizontal);
+      return Flex(
+        direction: isHorizontal ? Axis.vertical : Axis.horizontal,
+        mainAxisSize: MainAxisSize.min,
+        children: edge == _ToolbarEdge.top || edge == _ToolbarEdge.left
+            ? [bar, handle]
+            : [handle, bar],
+      );
+    }
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));
     final toolbarBorderRadius = BorderRadius.all(Radius.circular(4.0));
     // innerAxis: how the toolbar icons themselves flow.
@@ -908,6 +947,108 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     );
   }
 
+  Widget _sessionBar(Widget grip) {
+    const edge = _ToolbarEdge.top;
+    const axis = Axis.horizontal;
+    final ffi = widget.ffi;
+    final id = widget.id;
+    final zh = translate('Connect') == '连接';
+    final display = bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) != 'Y';
+    final keyboard = bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) != 'Y';
+    final monitor = _MonitorMenu(id: id, ffi: ffi, edge: edge,
+        setRemoteState: widget.setRemoteState);
+    final privacy = PrivacyModeState.find(id);
+    final multiple = (privacy.isEmpty || allowDisplaySwitchInPrivacyMode(pi, privacy.value)) &&
+        pi.displaysCount.value > 1;
+    final controls = toolbarControls(context, id, ffi);
+    // Transfer has no shortcut ID; reuse its token-aware callback, not a new connection path.
+    final transfer = controls.where((e) => e.child is Text &&
+        (e.child as Text).data == translate('Transfer file')).firstOrNull;
+    final send = controls.where((e) => e.actionId == kShortcutActionSendClipboardKeystrokes).firstOrNull;
+    return LayoutBuilder(builder: (context, constraints) {
+      final wide = constraints.maxWidth > 720;
+      final quality = zh ? '画质' : translate('Image Quality');
+      final clip = zh ? '剪贴板' : translate('Clipboard');
+      final file = zh ? '文件' : translate('Transfer file');
+      final more = zh ? '会话选项' : translate('Control Actions');
+      return Stage1SessionToolbar(
+        axis: axis,
+        trailing: grip,
+        actions: [
+          if (display) ...[
+            _IconSubmenuButton(
+              tooltip: 'Image Quality', glyph: Stage1ToolbarGlyph.quality,
+              label: wide ? quality : null, panelTitle: zh ? '画质与帧率' : quality,
+              color: _ToolbarTheme.blueColor, hoverColor: _ToolbarTheme.hoverBlueColor,
+              ffi: ffi, menuChildrenGetter: (_) => [
+                _SessionQualityOptions(id: id, ffi: ffi),
+                _SessionToggles(id: id, ffi: ffi, actions: const {kShortcutActionToggleQualityMonitor}),
+              ],
+            ),
+            _DisplayMenu(
+              id: id, ffi: ffi, state: widget.state, setFullscreen: _setFullscreen,
+              sessionLabel: wide ? '${zh ? '屏幕' : translate('Select Monitor')} ${_MonitorCycle(id, ffi).label}' : '',
+              monitor: multiple ? monitor : null,
+            ),
+          ],
+          if (multiple && (!display || monitor.showMonitorsToolbar)) monitor,
+          if (multiple && mainGetLocalBoolOptionSync(kOptionAllowMonitorSwitchMainToolbar))
+            _MainMonitorSwitchButton(id: id, ffi: ffi),
+          if (transfer != null) Stage1ToolbarButton(
+            tooltip: translate('Transfer file'), glyph: Stage1ToolbarGlyph.folder,
+            label: wide ? file : null, onPressed: transfer.onPressed,
+          ),
+          if (display || send != null) _IconSubmenuButton(
+            tooltip: 'Clipboard', glyph: Stage1ToolbarGlyph.clip,
+            label: wide ? clip : null, panelTitle: clip,
+            color: _ToolbarTheme.blueColor, hoverColor: _ToolbarTheme.hoverBlueColor,
+            ffi: ffi, menuChildrenGetter: (_) => [
+              if (display) _SessionToggles(id: id, ffi: ffi, actions: const {
+                kShortcutActionToggleDisableClipboard, kShortcutActionToggleEnableFileCopyPaste,
+              }, showUnavailable: send == null),
+              if (send != null) MenuButton(ffi: ffi, child: send.child, onPressed: send.onPressed),
+            ],
+          ),
+          if (keyboard) _KeyboardMenu(id: id, ffi: ffi, sessionLabel: wide
+              ? (zh ? '键鼠' : translate('Keyboard Settings')) : ''),
+          if (display) ...[
+            _SessionSound(id: id, ffi: ffi),
+            ListenableBuilder(listenable: ffi.qualityMonitorModel, builder: (_, __) =>
+              Stage1ToolbarButton(
+                tooltip: zh ? '性能信息' : translate('Show quality monitor'),
+                glyph: Stage1ToolbarGlyph.graph, active: ffi.qualityMonitorModel.show,
+                onPressed: () => ffi.shortcutModel.onTriggered(kShortcutActionToggleQualityMonitor),
+              )),
+          ],
+          _VoiceCallMenu(id: id, ffi: ffi),
+          const _RecordMenu(activeOnly: true),
+          _IconSubmenuButton(
+            tooltip: 'Control Actions', glyph: Stage1ToolbarGlyph.more, panelTitle: more,
+            color: _ToolbarTheme.blueColor, hoverColor: _ToolbarTheme.hoverBlueColor,
+            ffi: ffi, menuChildrenGetter: (_) => [
+              Obx(() => CkbMenuButton(value: pin, ffi: ffi,
+                  onChanged: (_) => widget.state.switchPin(), child: Text(translate('Pin Toolbar')))),
+              if (stateGlobal.fullscreen.isTrue)
+                MenuButton(ffi: ffi, child: Text(translate('Minimize')), onPressed: _minimize),
+              _ChatMenu(id: id, ffi: ffi, inPanel: true),
+              const _RecordMenu(inPanel: true),
+              if (ffiModel.isPeerAndroid) _MobileActionMenu(ffi: ffi),
+              _ControlMenu(id: id, ffi: ffi, state: widget.state, inPanel: true),
+            ],
+          ),
+          Stage1ToolbarDivider(axis: axis),
+          Obx(() => Stage1ToolbarButton(
+            tooltip: translate(stateGlobal.fullscreen.isTrue ? 'Exit Fullscreen' : 'Fullscreen'),
+            glyph: Stage1ToolbarGlyph.expand, active: stateGlobal.fullscreen.isTrue,
+            onPressed: () => _setFullscreen(!stateGlobal.fullscreen.value),
+          )),
+        ],
+        disconnect: _CloseMenu(id: id, ffi: ffi, sessionLabel: wide
+            ? (zh ? '断开' : translate('Disconnect')) : ''),
+      );
+    });
+  }
+
   ThemeData themeData() {
     return Theme.of(context).copyWith(
       menuButtonTheme: MenuButtonThemeData(
@@ -948,6 +1089,7 @@ class _PinMenu extends StatelessWidget {
         assetName: state.pin ? "assets/pinned.svg" : "assets/unpinned.svg",
         tooltip: state.pin ? 'Unpin Toolbar' : 'Pin Toolbar',
         onPressed: state.switchPin,
+        active: state.pin,
         color:
             state.pin ? _ToolbarTheme.blueColor : _ToolbarTheme.inactiveColor,
         hoverColor: state.pin
@@ -968,6 +1110,7 @@ class _MobileActionMenu extends StatelessWidget {
     return Obx(() => _IconMenuButton(
           assetName: 'assets/actions_mobile.svg',
           tooltip: 'Mobile Actions',
+          active: ffi.dialogManager.mobileActionsOverlayVisible.isTrue,
           onPressed: () => ffi.dialogManager.setMobileActionsOverlayVisible(
               !ffi.dialogManager.mobileActionsOverlayVisible.value),
           color: ffi.dialogManager.mobileActionsOverlayVisible.isTrue
@@ -1115,11 +1258,19 @@ class _MonitorMenu extends StatelessWidget {
     return Row(children: buildMonitorList(context, true));
   }
 
-  Widget buildMonitorSubmenuWidget(BuildContext context) {
+  Widget buildMonitorSubmenuWidget(BuildContext context, {bool session = false}) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Row(children: buildMonitorList(context, false)),
+        if (session)
+          Obx(() => Stage1DisplayChoices(
+                count: ffi.ffiModel.pi.displays.length,
+                current: CurrentDisplayState.find(id).value,
+                allowAll: supportIndividualWindows,
+                onSelected: (i) => onPressed(i, ffi.ffiModel.pi, false),
+              ))
+        else
+          Row(children: buildMonitorList(context, false)),
         supportIndividualWindows ? Divider() : Offstage(),
         supportIndividualWindows ? chooseDisplayBehavior() : Offstage(),
       ],
@@ -1175,6 +1326,7 @@ class _MonitorMenu extends StatelessWidget {
             hMargin: isMulti ? null : 6,
             vMargin: isMulti ? null : 12,
             topLevel: false,
+            active: i == display.value,
             color: i == display.value
                 ? _ToolbarTheme.blueColor
                 : _ToolbarTheme.inactiveColor,
@@ -1304,18 +1456,105 @@ class _MonitorMenu extends StatelessWidget {
   }
 }
 
+class _SessionQualityOptions extends StatelessWidget {
+  final String id;
+  final FFI ffi;
+  const _SessionQualityOptions({required this.id, required this.ffi});
+
+  @override
+  Widget build(BuildContext context) {
+    Widget group(Future<List<TRadioMenu<String>>> future, String title) =>
+        FutureBuilder<List<TRadioMenu<String>>>(future: future, builder: (_, snapshot) {
+          final items = snapshot.data;
+          if (items == null || items.isEmpty) return const SizedBox.shrink();
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Padding(padding: const EdgeInsets.all(8), child: Text(translate(title))),
+            for (final e in items) RdoMenuButton<String>(value: e.value,
+                groupValue: e.groupValue, onChanged: e.onChanged, child: e.child, ffi: ffi),
+          ]);
+        });
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Stage1QualityOptions(
+        key: ObjectKey(ffi),
+        id: id,
+        ffi: ffi,
+        onDismiss: () => _menuDismissCallback(ffi),
+      ),
+      group(toolbarCodec(context, id, ffi), 'Codec'),
+    ]);
+  }
+}
+
+class _SessionToggles extends StatelessWidget {
+  final String id;
+  final FFI ffi;
+  final Set<String> actions;
+  final bool showUnavailable;
+  const _SessionToggles({required this.id, required this.ffi, required this.actions,
+      this.showUnavailable = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<TToggleMenu>>(
+      future: toolbarDisplayToggle(context, id, ffi),
+      builder: (_, snapshot) {
+        final items = snapshot.data?.where((e) => actions.contains(e.actionId));
+        if (items == null) return const SizedBox.shrink();
+        if (items.isEmpty && showUnavailable) {
+          return MenuItemButton(onPressed: null, child: Text(translate('No permission')));
+        }
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (final e in items) CkbMenuButton(value: e.value, onChanged: e.onChanged,
+              child: e.child, ffi: ffi),
+        ]);
+      },
+    );
+  }
+}
+
+class _SessionSound extends StatefulWidget {
+  final String id;
+  final FFI ffi;
+  const _SessionSound({required this.id, required this.ffi});
+
+  @override
+  State<_SessionSound> createState() => _SessionSoundState();
+}
+
+class _SessionSoundState extends State<_SessionSound> {
+  @override
+  Widget build(BuildContext context) {
+    if (Provider.of<FfiModel>(context).permissions['audio'] == false) {
+      return const SizedBox.shrink();
+    }
+    final ffi = widget.ffi;
+    final muted = bind.sessionGetToggleOptionSync(sessionId: ffi.sessionId, arg: 'disable-audio');
+    return Stage1ToolbarButton(
+      tooltip: translate(muted ? 'Enable audio' : 'Mute'),
+      glyph: Stage1ToolbarGlyph.speaker, danger: muted,
+      onPressed: () async {
+        if (ffi.ffiModel.permissions['audio'] == false) return;
+        await bind.sessionToggleOption(sessionId: ffi.sessionId, value: 'disable-audio');
+        if (mounted) setState(() {});
+      },
+    );
+  }
+}
+
 class _ControlMenu extends StatelessWidget {
   final String id;
   final FFI ffi;
   final ToolbarState state;
+  final bool inPanel;
   _ControlMenu(
-      {Key? key, required this.id, required this.ffi, required this.state})
+      {Key? key, required this.id, required this.ffi, required this.state, this.inPanel = false})
       : super(key: key);
 
   @override
   Widget build(BuildContext context) {
     return _IconSubmenuButton(
         tooltip: 'Control Actions',
+        inPanel: inPanel,
         svg: "assets/actions.svg",
         color: _ToolbarTheme.blueColor,
         hoverColor: _ToolbarTheme.hoverBlueColor,
@@ -1721,8 +1960,10 @@ class _DisplayMenu extends StatefulWidget {
   final FFI ffi;
   final ToolbarState state;
   final Function(bool) setFullscreen;
+  final String? sessionLabel;
+  final _MonitorMenu? monitor;
   const _DisplayMenu(
-      {required this.id,
+      {this.sessionLabel, this.monitor, required this.id,
       required this.ffi,
       required this.state,
       required this.setFullscreen});
@@ -1765,11 +2006,13 @@ class _DisplayMenuState extends State<_DisplayMenu> {
     final colorScheme = Theme.of(context).colorScheme;
     menuChildrenGetter(_IconSubmenuButtonState state) {
       final menuChildren = <Widget>[
+        if (widget.monitor != null && !widget.monitor!.showMonitorsToolbar)
+          widget.monitor!.buildMonitorSubmenuWidget(context, session: true),
         _screenAdjustor.adjustWindow(context),
         viewStyle(customPercent: _customPercent),
         scrollStyle(state, colorScheme),
-        imageQuality(),
-        codec(),
+        if (widget.sessionLabel == null) imageQuality(),
+        if (widget.sessionLabel == null) codec(),
         if (ffi.connType == ConnType.defaultConn)
           _ResolutionsMenu(
             id: widget.id,
@@ -1820,6 +2063,10 @@ class _DisplayMenuState extends State<_DisplayMenu> {
 
     return _IconSubmenuButton(
       tooltip: 'Display Settings',
+      glyph: widget.sessionLabel == null ? null : Stage1ToolbarGlyph.screen,
+      label: widget.sessionLabel,
+      panelTitle: widget.sessionLabel == null ? null :
+          (translate('Connect') == '连接' ? '显示与缩放' : translate('Display Settings')),
       svg: "assets/display.svg",
       ffi: widget.ffi,
       color: _ToolbarTheme.blueColor,
@@ -1836,6 +2083,29 @@ class _DisplayMenuState extends State<_DisplayMenu> {
           final bool isCustomSelected = v.isNotEmpty
               ? v.first.groupValue == kRemoteViewStyleCustom
               : false;
+          if (widget.sessionLabel != null && v.length == 3 &&
+              v.every((e) => e.onChanged != null) &&
+              v.any((e) => e.value == v.first.groupValue)) {
+            return Column(children: [
+              ListenableBuilder(
+                listenable: ffiModel,
+                builder: (_, __) => Stage1ViewScale(
+                  current: v.first.groupValue,
+                  remoteSize: ffiModel.displaysRect()?.size,
+                  onChanged: (value) {
+                    if (!mounted) return;
+                    final custom = value == kRemoteViewStyleCustom;
+                    if (!custom) _menuDismissCallback(ffi);
+                    v.firstWhere((e) => e.value == value).onChanged!(value);
+                    if (custom) setState(() {});
+                  },
+                ),
+              ),
+              if (!isCustomSelected) Divider(),
+              _customControlsIfCustomSelected(
+                  onChanged: (v) => customPercent.value = v),
+            ]);
+          }
           return Column(children: [
             ...v.map((e) {
               final isCustom = e.value == kRemoteViewStyleCustom;
@@ -2553,7 +2823,9 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
 class _KeyboardMenu extends StatelessWidget {
   final String id;
   final FFI ffi;
+  final String? sessionLabel;
   _KeyboardMenu({
+    this.sessionLabel,
     Key? key,
     required this.id,
     required this.ffi,
@@ -2581,6 +2853,10 @@ class _KeyboardMenu extends StatelessWidget {
 
     return _IconSubmenuButton(
         tooltip: 'Keyboard Settings',
+        glyph: sessionLabel == null ? null : Stage1ToolbarGlyph.key,
+        label: sessionLabel,
+        panelTitle: sessionLabel == null ? null :
+            (translate('Connect') == '连接' ? '键鼠' : translate('Keyboard Settings')),
         svg: "assets/keyboard_mouse.svg",
         ffi: ffi,
         color: _ToolbarTheme.blueColor,
@@ -2826,7 +3102,9 @@ class _KeyboardMenu extends StatelessWidget {
 class _ChatMenu extends StatefulWidget {
   final String id;
   final FFI ffi;
+  final bool inPanel;
   _ChatMenu({
+    this.inPanel = false,
     Key? key,
     required this.id,
     required this.ffi,
@@ -2842,6 +3120,12 @@ class _ChatMenuState extends State<_ChatMenu> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.inPanel) {
+      return Column(key: chatButtonKey, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        textChat(),
+        if (!isWeb && bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) != 'Y') voiceCall(),
+      ]);
+    }
     if (isWeb ||
         bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) == 'Y') {
       return buildTextChatButton();
@@ -2971,6 +3255,7 @@ class _VoiceCallMenu extends StatelessWidget {
     return _IconMenuButton(
       assetName: "assets/call_wait.svg",
       tooltip: "Waiting",
+      danger: true,
       onPressed: () => bind.sessionCloseVoiceCall(sessionId: ffi.sessionId),
       color: _ToolbarTheme.redColor,
       hoverColor: _ToolbarTheme.hoverRedColor,
@@ -2979,7 +3264,9 @@ class _VoiceCallMenu extends StatelessWidget {
 }
 
 class _RecordMenu extends StatelessWidget {
-  const _RecordMenu({Key? key}) : super(key: key);
+  final bool activeOnly;
+  final bool inPanel;
+  const _RecordMenu({Key? key, this.activeOnly = false, this.inPanel = false}) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
@@ -2989,9 +3276,15 @@ class _RecordMenu extends StatelessWidget {
         bind.mainGetLocalOption(key: kOptionHideRecordingButton) == 'Y';
     final visible = !hideRecordingButton &&
         (recordingModel.start || ffi.permissions['recording'] != false);
-    if (!visible) return Offstage();
+    if (!visible || (activeOnly && !recordingModel.start)) return Offstage();
+    if (inPanel) {
+      return MenuButton(child: Text(translate(recordingModel.start
+          ? 'Stop session recording' : 'Start session recording')),
+          onPressed: () => recordingModel.toggle());
+    }
     return _IconMenuButton(
       assetName: 'assets/rec.svg',
+      danger: recordingModel.start,
       tooltip: recordingModel.start
           ? 'Stop session recording'
           : 'Start session recording',
@@ -3009,13 +3302,16 @@ class _RecordMenu extends StatelessWidget {
 class _CloseMenu extends StatelessWidget {
   final String id;
   final FFI ffi;
-  const _CloseMenu({Key? key, required this.id, required this.ffi})
+  final String? sessionLabel;
+  const _CloseMenu({Key? key, required this.id, required this.ffi, this.sessionLabel})
       : super(key: key);
 
   @override
   Widget build(BuildContext context) {
     return _IconMenuButton(
       assetName: 'assets/close.svg',
+      label: sessionLabel,
+      danger: true,
       tooltip: 'Close',
       onPressed: () async {
         if (await showConnEndAuditDialogCloseCanceled(ffi: ffi)) {
@@ -3030,6 +3326,7 @@ class _CloseMenu extends StatelessWidget {
 }
 
 class _IconMenuButton extends StatefulWidget {
+  final String? label;
   final String? assetName;
   final Widget? icon;
   final String tooltip;
@@ -3039,10 +3336,13 @@ class _IconMenuButton extends StatefulWidget {
   final double? hMargin;
   final double? vMargin;
   final bool topLevel;
+  final bool active;
+  final bool danger;
   final double? width;
   const _IconMenuButton({
     Key? key,
     this.assetName,
+    this.label,
     this.icon,
     required this.tooltip,
     required this.color,
@@ -3051,6 +3351,8 @@ class _IconMenuButton extends StatefulWidget {
     this.hMargin,
     this.vMargin,
     this.topLevel = true,
+    this.active = false,
+    this.danger = false,
     this.width,
   }) : super(key: key);
 
@@ -3064,6 +3366,24 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
   @override
   Widget build(BuildContext context) {
     assert(widget.assetName != null || widget.icon != null);
+    if (Stage1SessionToolbar.contains(context)) {
+      return Stage1ToolbarButton(
+        tooltip: translate(widget.tooltip),
+        asset: widget.assetName,
+        glyph: widget.label == null ? null : Stage1ToolbarGlyph.power,
+        label: widget.label == '' ? null : widget.label,
+        monitor: widget.icon,
+        width: widget.width,
+        topLevel: widget.topLevel,
+        margin: EdgeInsets.symmetric(
+          horizontal: widget.hMargin ?? 1.5,
+          vertical: widget.vMargin ?? 1.5,
+        ),
+        active: widget.active,
+        danger: widget.danger,
+        onPressed: widget.onPressed,
+      );
+    }
     final icon = widget.icon ??
         SvgPicture.asset(
           widget.assetName!,
@@ -3111,6 +3431,10 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
 }
 
 class _IconSubmenuButton extends StatefulWidget {
+  final String? label;
+  final String? panelTitle;
+  final Stage1ToolbarGlyph? glyph;
+  final bool inPanel;
   final String tooltip;
   final String? svg;
   final Widget? icon;
@@ -3124,6 +3448,10 @@ class _IconSubmenuButton extends StatefulWidget {
   _IconSubmenuButton({
     Key? key,
     this.svg,
+    this.label,
+    this.panelTitle,
+    this.glyph,
+    this.inPanel = false,
     this.icon,
     required this.tooltip,
     required this.color,
@@ -3148,7 +3476,29 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
 
   @override
   Widget build(BuildContext context) {
-    assert(widget.svg != null || widget.icon != null);
+    assert(widget.svg != null || widget.icon != null || widget.glyph != null);
+    if (widget.inPanel) {
+      return _SubmenuButton(ffi: widget.ffi!, child: Text(translate(widget.tooltip)),
+          menuChildren: widget.menuChildrenGetter(this));
+    }
+    if (Stage1SessionToolbar.contains(context)) {
+      return Stage1ToolbarButton(
+        tooltip: translate(widget.tooltip),
+        asset: widget.svg,
+        glyph: widget.glyph,
+        label: widget.label == '' ? null : widget.label,
+        panelTitle: widget.panelTitle,
+        monitor: widget.icon,
+        width: widget.width,
+        menuStyle: widget.menuStyle,
+        // Rebuild option/permission snapshots as the legacy submenu does.
+        onHover: (value) => setState(() => hover = value),
+        menuChildren: widget
+            .menuChildrenGetter(this)
+            .map((e) => _buildPointerTrackWidget(e, widget.ffi))
+            .toList(),
+      );
+    }
     final icon = widget.icon ??
         SvgPicture.asset(
           widget.svg!,
@@ -3207,7 +3557,9 @@ class _SubmenuButton extends StatelessWidget {
       child: child,
       menuChildren:
           menuChildren.map((e) => _buildPointerTrackWidget(e, ffi)).toList(),
-      menuStyle: _ToolbarTheme.defaultMenuStyle(context),
+      menuStyle: Stage1SessionToolbar.contains(context)
+          ? null
+          : _ToolbarTheme.defaultMenuStyle(context),
     );
   }
 }
@@ -3329,6 +3681,7 @@ class _DraggableShowHide extends StatefulWidget {
   final RxBool dragging;
   final ToolbarState toolbarState;
   final BorderRadius borderRadius;
+  final bool stage1;
 
   final Function(bool) setFullscreen;
   final Function() setMinimize;
@@ -3352,6 +3705,7 @@ class _DraggableShowHide extends StatefulWidget {
     required this.setFullscreen,
     required this.setMinimize,
     required this.borderRadius,
+    required this.stage1,
   }) : super(key: key);
 
   @override
@@ -3526,7 +3880,7 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
     );
   }
 
-  Widget _buildDraggable(BuildContext context) {
+  Widget _buildDraggable(BuildContext context, {Widget? child}) {
     return Listener(
       onPointerDown: (event) => _lastPointerDown = event.position,
       child: Draggable(
@@ -3535,8 +3889,8 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
         // floats away from the top while dragging and the toolbar looks
         // unmoored. When multi-edge is on we need 2D drag for snap-to-edge.
         axis: widget.multiEdgeEnabled ? null : Axis.horizontal,
-        child: Icon(
-          widget.isHorizontal ? Icons.drag_indicator : Icons.drag_handle,
+        child: child ?? Icon(
+          widget.isHorizontal ? Icons.drag_handle : Icons.drag_indicator,
           size: 20,
           color: MyTheme.color(context).drag_indicator,
         ),
@@ -3563,6 +3917,19 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
 
   @override
   Widget build(BuildContext context) {
+    if (isWindows && !isWeb && collapse.isTrue) {
+      return _buildDraggable(
+        context,
+        child: Stage1SessionExpandButton(
+          icon: _toolbarCollapseIcon(widget.edge.value, true),
+          isHorizontal: widget.isHorizontal,
+          onPressed: () => widget.toolbarState.switchCollapse(widget.sessionId),
+        ),
+      );
+    }
+    if (widget.stage1 && widget.ffi.connType == ConnType.defaultConn) {
+      return _buildDraggable(context);
+    }
     final ButtonStyle buttonStyle = ButtonStyle(
       minimumSize: MaterialStateProperty.all(const Size(0, 0)),
       padding: MaterialStateProperty.all(EdgeInsets.zero),
@@ -3572,6 +3939,13 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
 
     buttonWrapper(VoidCallback? onPressed, Widget child,
         {Color hoverColor = _ToolbarTheme.blueColor}) {
+      if (widget.stage1) {
+        return TextButton(
+          onPressed: onPressed,
+          style: Stage1ToolbarStyle.button(context),
+          child: child,
+        );
+      }
       final bgColor = buttonStyle.backgroundColor?.resolve({});
       return TextButton(
         onPressed: onPressed,
@@ -3663,13 +4037,17 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
       data: TextButtonThemeData(style: buttonStyle),
       child: Container(
         decoration: BoxDecoration(
-          color: Theme.of(context)
-              .menuBarTheme
-              .style
-              ?.backgroundColor
-              ?.resolve(MaterialState.values.toSet()),
+          color: widget.stage1
+              ? Stage1HomeStyle.surface(context)
+              : Theme.of(context)
+                  .menuBarTheme
+                  .style
+                  ?.backgroundColor
+                  ?.resolve(MaterialState.values.toSet()),
           border: Border.all(
-            color: _ToolbarTheme.borderColor(context),
+            color: widget.stage1
+                ? Stage1ToolbarStyle.line(context)
+                : _ToolbarTheme.borderColor(context),
             width: 1,
           ),
           borderRadius: widget.borderRadius,

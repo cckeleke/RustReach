@@ -7,7 +7,25 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'stage1_connection_error.dart';
+import 'stage1_home_style.dart';
+
 const _eventKeyUpdateMe = 'update-me';
+
+bool get _useUpdateBar =>
+    isWindows && !isWeb && !bind.isCustomClient() &&
+    !bind.isIncomingOnly() && !bind.isOutgoingOnly();
+
+Widget _updateBar(BuildContext context, [double? value]) {
+  final accent = Stage1HomeStyle.accent(context);
+  return LinearProgressIndicator(
+    value: value,
+    minHeight: 5,
+    borderRadius: BorderRadius.circular(5),
+    backgroundColor: accent.withOpacity(.13),
+    color: accent,
+  );
+}
 
 Future<void> _handleUpdateMe(
     String releasePageUrl, Map<String, dynamic> evt) async {
@@ -42,12 +60,13 @@ Future<void> handleUpdate(String releasePageUrl) async {
   SimpleWrapper<VoidCallback> onCanceled = SimpleWrapper(() {});
   gFFI.dialogManager.dismissAll();
   gFFI.dialogManager.show((setState, close, context) {
+    final progress = UpdateProgress(
+        releasePageUrl, verifiedDownloadUrl, downloadId, onCanceled);
     return CustomAlertDialog(
         title: Text(translate('Downloading {$appName}')),
-        content: UpdateProgress(
-                releasePageUrl, verifiedDownloadUrl, downloadId, onCanceled)
-            .marginSymmetric(horizontal: 8)
-            .paddingOnly(top: 12),
+        content: _useUpdateBar
+            ? progress
+            : progress.marginSymmetric(horizontal: 8).paddingOnly(top: 12),
         actions: [
           dialogButton('Cancel', onPressed: () async {
             onCanceled.value();
@@ -86,7 +105,9 @@ Future<void> _showVerifyingUpdate() async {
   await gFFI.dialogManager.show<void>(
     (setState, close, context) => CustomAlertDialog(
       title: Text(translate('Preparing for installation ...')),
-      content: const LinearProgressIndicator(),
+      content: _useUpdateBar
+          ? _updateBar(context)
+          : const LinearProgressIndicator(),
       actions: [
         dialogButton('Close', onPressed: close, isOutline: true),
       ],
@@ -200,8 +221,13 @@ class UpdateProgressState extends State<UpdateProgress> {
     dialogManager.show(
       (setState, close, context) => CustomAlertDialog(
         title: null,
-        content: SelectionArea(
-            child: msgboxContent(msgBoxType, msgBoxTitle, msgBoxText)),
+        content: _useUpdateBar
+            ? Stage1ConnectionErrorContent(
+                title: translate(msgBoxTitle),
+                message: Text(translate(msgBoxText)),
+              )
+            : SelectionArea(
+                child: msgboxContent(msgBoxType, msgBoxTitle, msgBoxText)),
         actions: buttons,
       ),
       tag: '$msgBoxType-$msgBoxTitle-$msgBoxTitle',
@@ -290,6 +316,36 @@ class UpdateProgressState extends State<UpdateProgress> {
 
   @override
   Widget build(BuildContext context) {
+    if (_useUpdateBar) {
+      final total = _totalSize ?? 0;
+      final progress = total > 0
+          ? (_downloadedSize / total).clamp(0.0, 1.0)
+          : null;
+      final size = readableFileSize(_downloadedSize.toDouble());
+      final styles = Theme.of(context).textTheme;
+      return Column(mainAxisSize: MainAxisSize.min, children: [
+        _updateBar(context, progress),
+        if (progress != null || _downloadedSize > 0) ...[
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(
+              child: Text(
+                progress == null
+                    ? size
+                    : '$size / ${readableFileSize(total.toDouble())}',
+                style: styles.bodySmall,
+              ),
+            ),
+            if (progress != null) ...[
+              const SizedBox(width: 8),
+              Text('${(progress * 100).floor()}%',
+                  style: styles.labelLarge?.copyWith(
+                      color: Stage1HomeStyle.accent(context))),
+            ],
+          ]),
+        ],
+      ]);
+    }
     getValue() => _totalSize == null
         ? 0.0
         : (_totalSize == 0 ? 1.0 : _downloadedSize / _totalSize!);

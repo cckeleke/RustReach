@@ -851,7 +851,8 @@ Future<List<TRadioMenu<String>>> toolbarViewStyle(
 }
 
 Future<List<TRadioMenu<String>>> toolbarImageQuality(
-    BuildContext context, String id, FFI ffi) async {
+    BuildContext context, String id, FFI ffi,
+    {bool inlineCustom = false}) async {
   final groupValue =
       await bind.sessionGetImageQuality(sessionId: ffi.sessionId) ?? '';
   onChanged(String? value) async {
@@ -884,7 +885,7 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
       groupValue: groupValue,
       onChanged: (value) {
         onChanged(value);
-        customImageQualityDialog(ffi.sessionId, id, ffi);
+        if (!inlineCustom) customImageQualityDialog(ffi.sessionId, id, ffi);
       },
     ),
   ], ownedActionIds: _kToolbarImageQualityActionIds);

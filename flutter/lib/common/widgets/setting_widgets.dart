@@ -200,6 +200,27 @@ List<Widget> ServerConfigImportExportWidgets(
     showToast(translate('Export server configuration successfully'));
   }
 
+  if (isWindows && !isWeb) {
+    Widget action(String label, IconData icon, VoidCallback onPressed) => Tooltip(
+          message: translate(label),
+          child: TextButton(
+            onPressed: onPressed,
+            style: TextButton.styleFrom(
+              minimumSize: const Size.square(32),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              visualDensity: VisualDensity.standard,
+              padding: EdgeInsets.zero,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+            ),
+            child: Builder(builder: (context) => Icon(icon, size: 17,
+                color: Theme.of(context).colorScheme.onSurface.withOpacity(.72))),
+          ),
+        );
+    return [
+      action('Import server config', Icons.content_paste_rounded, import),
+      action('Export Server Config', Icons.copy_rounded, export),
+    ];
+  }
   return [
     Tooltip(
       message: translate('Import server config'),

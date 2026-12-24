@@ -131,22 +131,48 @@ class _PortForwardPageState extends State<PortForwardPage>
   }
 
   buildPrompt(BuildContext context) {
+    final useNarrowWindowLayout =
+        isWindows && !isWeb && !bind.isIncomingOnly() &&
+        !bind.isOutgoingOnly() && !bind.isCustomClient();
     return Obx(() => Offstage(
           offstage: pfs.isEmpty && !widget.isRDP,
           child: Container(
-              height: 45,
-              color: const Color(0xFF007F00),
+              height: useNarrowWindowLayout ? null : 45,
+              constraints: useNarrowWindowLayout
+                  ? const BoxConstraints(minHeight: 45)
+                  : null,
+              decoration: useNarrowWindowLayout
+                  ? BoxDecoration(
+                      color: Theme.of(context).colorScheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(10),
+                    )
+                  : const BoxDecoration(color: Color(0xFF007F00)),
+              padding: useNarrowWindowLayout
+                  ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
+                  : EdgeInsets.zero,
               child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: useNarrowWindowLayout ? MainAxisSize.min : MainAxisSize.max,
                   children: [
                     Text(
                       translate('Listening ...'),
-                      style: const TextStyle(fontSize: 16, color: Colors.white),
+                      textAlign: useNarrowWindowLayout ? TextAlign.center : null,
+                      style: TextStyle(
+                          fontSize: 16,
+                          color: useNarrowWindowLayout
+                              ? Theme.of(context).colorScheme.onSecondaryContainer
+                              : Colors.white),
                     ),
                     Text(
                       translate('not_close_tcp_tip'),
-                      style: const TextStyle(
-                          fontSize: 10, color: Color(0xFFDDDDDD), height: 1.2),
+                      textAlign: useNarrowWindowLayout ? TextAlign.center : null,
+                      softWrap: useNarrowWindowLayout ? true : null,
+                      style: TextStyle(
+                          fontSize: useNarrowWindowLayout ? 12 : 10,
+                          color: useNarrowWindowLayout
+                              ? Theme.of(context).colorScheme.onSecondaryContainer
+                              : const Color(0xFFDDDDDD),
+                          height: 1.2),
                     )
                   ])).marginOnly(bottom: 8),
         ));
@@ -253,8 +279,17 @@ class _PortForwardPageState extends State<PortForwardPage>
   }
 
   Widget buildTunnelDataRow(BuildContext context, _PortForward pf, int index) {
+    final useNarrowWindowLayout =
+        isWindows && !isWeb && !bind.isIncomingOnly() &&
+        !bind.isOutgoingOnly() && !bind.isCustomClient();
     text(String label) => Expanded(
-        child: Text(label, style: const TextStyle(fontSize: 20))
+        child: Text(label,
+                style: const TextStyle(fontSize: 20),
+                softWrap: useNarrowWindowLayout ? true : null,
+                maxLines: useNarrowWindowLayout ? 2 : null,
+                overflow: useNarrowWindowLayout
+                    ? TextOverflow.ellipsis
+                    : null)
             .marginOnly(left: _kTextLeftMargin));
 
     return Container(

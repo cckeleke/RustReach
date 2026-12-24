@@ -15,12 +15,20 @@ import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
+import '../../desktop/widgets/stage1_device_art.dart';
+import '../../desktop/widgets/stage1_home_shell.dart';
+import '../../desktop/widgets/stage1_workspace.dart';
+import 'package:stage1_settings_ui/stage1_window_ui.dart' show PeerUiType;
+export 'package:stage1_settings_ui/stage1_window_ui.dart' show PeerUiType;
+import '../../desktop/widgets/stage1_device_grid.dart';
+import '../../desktop/widgets/stage1_peer_card.dart';
+import '../../desktop/widgets/stage1_peer_menu.dart';
 import 'dart:math' as math;
 
 typedef PopupMenuEntryBuilder = Future<List<mod_menu.PopupMenuEntry<String>>>
-    Function(BuildContext);
+    Function(BuildContext, {VoidCallback? onArt});
 
-enum PeerUiType { grid, tile, list }
+
 
 final peerCardUiType = PeerUiType.grid.obs;
 
@@ -59,14 +67,16 @@ class _PeerCardState extends State<_PeerCard>
         stateGlobal.isPortrait.isTrue ? _buildPortrait() : _buildLandscape());
   }
 
-  Widget gestureDetector({required Widget child}) {
-    final PeerTabModel peerTabModel = Provider.of(context);
+  Widget gestureDetector({required Widget child, PeerTabModel? model}) {
+    final PeerTabModel peerTabModel = model ?? Provider.of<PeerTabModel>(context);
     final peer = super.widget.peer;
+    final files = isWindows && !isWeb && Stage1Workspace.of(context)?.section == Stage1Section.files;
     return GestureDetector(
         // Web card actions have their own semantics; preserve pointer double-clicks.
         excludeFromSemantics: isWebDesktop,
         onDoubleTap: peerTabModel.multiSelectionMode
             ? null
+            : files ? () => connectInPeerTab(context, peer, widget.tab, isFileTransfer: true)
             : () => widget.connect(context, peer.id),
         onTap: () {
           if (peerTabModel.multiSelectionMode) {
@@ -123,10 +133,14 @@ class _PeerCardState extends State<_PeerCard>
           ),
         );
       },
-      child: gestureDetector(
-          child: Obx(() => peerCardUiType.value == PeerUiType.grid
-              ? _buildPeerCard(context, peer, deco)
-              : _buildPeerTile(context, peer, deco))),
+      // Wide Windows cards put the action bar outside the double-click target.
+      child: isWindows && !isWebDesktop && (peerCardUiType.value == PeerUiType.grid ||
+          context.findAncestorWidgetOfExactType<Stage1DeviceGrid>() != null)
+          ? _buildPeerCard(context, peer, deco)
+          : gestureDetector(
+              child: Obx(() => peerCardUiType.value == PeerUiType.grid
+                  ? _buildPeerCard(context, peer, deco)
+                  : _buildPeerTile(context, peer, deco))),
     );
   }
 
@@ -288,6 +302,9 @@ class _PeerCardState extends State<_PeerCard>
     final name = hideUsernameOnCard == true
         ? peer.hostname
         : '${peer.username}${peer.username.isNotEmpty && peer.hostname.isNotEmpty ? '@' : ''}${peer.hostname}';
+    if (isWindows && !isWebDesktop) {
+      return _buildStage1PeerCard(peer, name, deco);
+    }
     final child = Card(
       color: Colors.transparent,
       elevation: 0,
@@ -422,6 +439,81 @@ class _PeerCardState extends State<_PeerCard>
     }
   }
 
+  Widget _buildStage1PeerCard(
+      Peer peer, String host, Rx<BoxDecoration?> deco) {
+    final PeerTabModel model = Provider.of(context);
+    final connectLabel = translate('Connect');
+    final zh = connectLabel == '连接';
+    // A false flag also covers peers for which no status has arrived yet.
+    final offline = !peer.online &&
+        (widget.tab == PeerTabIndex.recent || widget.tab == PeerTabIndex.fav) &&
+        Stage1Workspace.of(context)?.offline.contains(peer.id) == true;
+    final status = peer.online
+        ? (zh ? '在线' : translate('Online'))
+        : offline ? (zh ? '离线' : translate('Offline'))
+        : (zh ? '状态未知' : translate('Unknown'));
+    final colors = _frontN(peer.tags, 25)
+        .map((e) => gFFI.abModel.getCurrentAbTagColor(e))
+        .toList();
+    return Tooltip(
+      message: peer.tags.isNotEmpty
+          ? '${translate('Tags')}: ${peer.tags.join(', ')}'
+          : '',
+      child: Obx(() => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onSecondaryTapUp: model.multiSelectionMode ? null : (event) {
+            final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+            final point = overlay.globalToLocal(event.globalPosition);
+            _menuPos = RelativeRect.fromRect(point & Size.zero, Offset.zero & overlay.size);
+            _showPeerMenu(peer.id);
+          },
+          child: Stage1PeerCard(
+            title: peer.alias.isEmpty ? formatID(peer.id) : peer.alias,
+            id: formatID(peer.id),
+            peerId: peer.id,
+            host: host,
+            platform: peer.platform,
+            note: _showNote(peer) ? peer.note : null,
+            onlineIndicator: Tooltip(
+                message: status,
+                child: Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: CircleAvatar(radius: 3,
+                        backgroundColor: peer.online ? Colors.green : kColorWarn))),
+            action: model.multiSelectionMode
+                ? checkBoxOrActionMoreLandscape(peer, isTile: false)
+                : Builder(builder: (anchor) => IconButton(
+                    tooltip: translate('More'),
+                    icon: const Icon(Icons.more_horiz, size: 16),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                    onPressed: () => _showAnchoredMenu(anchor, peer))),
+            wrapBody: (body) => gestureDetector(child: body, model: model),
+            online: peer.online,
+            offline: offline,
+            refreshLabel: zh ? '刷新状态' : translate('Refresh'),
+            onRefresh: () => bind.queryOnlines(ids: [peer.id]),
+            status: status,
+            selecting: model.multiSelectionMode,
+            connectLabel: zh ? (peer.online ? '连接桌面' : '尝试连接') : connectLabel,
+            fileLabel: zh ? '传文件' : translate('Transfer file'),
+            moreLabel: zh ? '更多' : translate('More'),
+            onConnect: () => widget.connect(context, peer.id),
+            onTransfer: () => connectInPeerTab(context, peer, widget.tab,
+                isFileTransfer: true),
+            onMore: (anchor) => _showAnchoredMenu(anchor, peer),
+            passwordIndicator: _shouldBuildPasswordIcon(peer)
+                ? Icon(Icons.key, size: 12,
+                    color: Theme.of(context).colorScheme.onSurface)
+                : null,
+            tags: colors.isEmpty
+                ? null
+                : CustomPaint(painter: TagPainter(radius: 4, colors: colors)),
+            foregroundDecoration: deco.value,
+          ))),
+    );
+  }
+
   Widget checkBoxOrActionMorePortrait(Peer peer) {
     final PeerTabModel peerTabModel = Provider.of(context);
     final selected = peerTabModel.isPeerSelected(peer.id);
@@ -516,6 +608,27 @@ class _PeerCardState extends State<_PeerCard>
                 _showPeerMenu(peer.id);
               })));
 
+  void _showAnchoredMenu(BuildContext anchor, Peer peer) async {
+    final box = anchor.findRenderObject() as RenderBox;
+    final position = box.localToGlobal(box.size.center(Offset.zero));
+    final id = peer.id;
+    final items = await super.widget.popupMenuEntryBuilder(context, onArt: () {
+      if (!mounted || widget.peer.id != id) return;
+      Stage1DeviceArt.choose(context,
+          peerId: id,
+          title: peer.alias.isEmpty ? formatID(id) : peer.alias,
+          zh: translate('Connect') == '连接');
+    });
+    if (!mounted || widget.peer.id != id) return;
+    await mod_menu.showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+          position.dx, position.dy, position.dx, position.dy),
+      items: items,
+      elevation: 8,
+    );
+  }
+
   bool _shouldBuildPasswordIcon(Peer peer) {
     if (gFFI.peerTabModel.currentTab != PeerTabIndex.ab.index) return false;
     if (gFFI.abModel.current.isPersonal()) return false;
@@ -525,16 +638,50 @@ class _PeerCardState extends State<_PeerCard>
   /// Show the peer menu and handle user's choice.
   /// User might remove the peer or send a file to the peer.
   void _showPeerMenu(String id) async {
+    final position = _menuPos;
+    final items = await super.widget.popupMenuEntryBuilder(context);
+    if (!mounted || widget.peer.id != id) return;
     await mod_menu.showMenu(
       context: context,
-      position: _menuPos,
-      items: await super.widget.popupMenuEntryBuilder(context),
+      position: position,
+      items: items,
       elevation: 8,
     );
   }
 
   @override
   bool get wantKeepAlive => true;
+}
+
+Future<void> showStage1PeerRemovalConfirmation(
+  BuildContext context, {
+  required String title,
+  required String cancel,
+  required String remove,
+  required Future<void> Function() onRemove,
+}) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(title),
+      actions: [
+        TextButton(
+          autofocus: true,
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: Text(cancel),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: Theme.of(dialogContext).colorScheme.error,
+            foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+          ),
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: Text(remove),
+        ),
+      ],
+    ),
+  );
+  if (confirmed == true) await onRemove();
 }
 
 abstract class BasePeerCard extends StatelessWidget {
@@ -558,9 +705,17 @@ abstract class BasePeerCard extends StatelessWidget {
   }
 
   Future<List<mod_menu.PopupMenuEntry<String>>> _buildPopupMenuEntry(
-          BuildContext context) async =>
-      (await _buildMenuItems(context))
-          .map((e) => e.build(
+      BuildContext context, {VoidCallback? onArt}) async {
+    var items = await _buildMenuItems(context);
+    if (!context.mounted) return [];
+    if (onArt != null) {
+      items = buildStage1PeerMenu(items,
+          zh: translate('Connect') == '连接',
+          onArt: onArt,
+          onRefresh: () => bind.queryOnlines(ids: [peer.id]));
+    }
+    return items
+        .map((e) => e.build(
               context,
               const MenuConfig(
                   commonColor: CustomPopupMenuTheme.commonColor,
@@ -568,6 +723,7 @@ abstract class BasePeerCard extends StatelessWidget {
                   dividerHeight: CustomPopupMenuTheme.dividerHeight)))
           .expand((i) => i)
           .toList();
+  }
 
   @protected
   Future<List<MenuEntryBase<String>>> _buildMenuItems(BuildContext context);
@@ -869,8 +1025,8 @@ abstract class BasePeerCard extends StatelessWidget {
   }
 
   @protected
-  MenuEntryBase<String> _renameAction(String id) {
-    return MenuEntryButton<String>(
+  MenuEntryBase<String> _renameAction(String id, {bool refreshRecent = false}) {
+    return Stage1CommonAction(favorite: false,
       childBuilder: (TextStyle? style) => Text(
         translate('Rename'),
         style: style,
@@ -878,6 +1034,7 @@ abstract class BasePeerCard extends StatelessWidget {
       proc: () async {
         String oldName = await _getAlias(id);
         renameDialog(
+            peerAlias: true,
             oldName: oldName,
             onSubmit: (String newName) async {
               if (newName != oldName) {
@@ -888,6 +1045,7 @@ abstract class BasePeerCard extends StatelessWidget {
                   await bind.mainSetPeerAlias(id: id, alias: newName);
                   showToast(translate('Successful'));
                   _update();
+                  if (refreshRecent) await bind.mainLoadRecentPeers();
                 }
               }
             });
@@ -898,7 +1056,7 @@ abstract class BasePeerCard extends StatelessWidget {
   }
 
   @protected
-  MenuEntryBase<String> _removeAction(String id) {
+  MenuEntryBase<String> _removeAction(BuildContext context, String id) {
     return MenuEntryButton<String>(
       childBuilder: (TextStyle? style) => Row(
         children: [
@@ -917,7 +1075,15 @@ abstract class BasePeerCard extends StatelessWidget {
         ],
       ),
       proc: () {
+        final stage1 = context.mounted &&
+            context.getInheritedWidgetOfExactType<Stage1Scope>() != null;
+        final addressBook = stage1 && tab == PeerTabIndex.ab
+            ? gFFI.abModel.current : null;
         onSubmit() async {
+          if (addressBook != null &&
+              (addressBook != gFFI.abModel.current || !addressBook.canWrite())) {
+            return;
+          }
           switch (tab) {
             case PeerTabIndex.recent:
               await bind.mainRemovePeer(id: id);
@@ -945,8 +1111,16 @@ abstract class BasePeerCard extends StatelessWidget {
           }
         }
 
-        deleteConfirmDialog(onSubmit,
-            '${translate('Delete')} "${peer.alias.isEmpty ? formatID(peer.id) : peer.alias}"?');
+        final title = '${translate('Delete')} "${peer.alias.isEmpty ? formatID(peer.id) : peer.alias}"?';
+        if (stage1) {
+          if (addressBook?.canWrite() == false) return;
+          showStage1PeerRemovalConfirmation(
+            context, title: title, cancel: translate('Cancel'),
+            remove: translate('Delete'), onRemove: onSubmit,
+          );
+          return;
+        }
+        deleteConfirmDialog(onSubmit, title);
       },
       padding: menuPadding,
       dismissOnClicked: true,
@@ -978,12 +1152,13 @@ abstract class BasePeerCard extends StatelessWidget {
   }
 
   @protected
-  MenuEntryBase<String> _addFavAction(String id) {
-    return MenuEntryButton<String>(
+  MenuEntryBase<String> _addFavAction(String id, {bool refreshFav = false}) {
+    return Stage1CommonAction(favorite: true,
       childBuilder: (TextStyle? style) => Row(
         children: [
           Text(
-            translate('Add to Favorites'),
+            isWindows && !isWeb && translate('Connect') == '连接'
+                ? '添加常用设备' : translate('Add to Favorites'),
             style: style,
           ),
           Expanded(
@@ -1002,6 +1177,9 @@ abstract class BasePeerCard extends StatelessWidget {
           if (!favs.contains(id)) {
             favs.add(id);
             await bind.mainStoreFav(favs: favs);
+            if (refreshFav) {
+              bind.mainLoadFavPeers();
+            }
           }
           showToast(translate('Successful'));
         }();
@@ -1014,11 +1192,12 @@ abstract class BasePeerCard extends StatelessWidget {
   @protected
   MenuEntryBase<String> _rmFavAction(
       String id, Future<void> Function() reloadFunc) {
-    return MenuEntryButton<String>(
+    return Stage1CommonAction(favorite: true,
       childBuilder: (TextStyle? style) => Row(
         children: [
           Text(
-            translate('Remove from Favorites'),
+            isWindows && !isWeb && translate('Connect') == '连接'
+                ? '从常用设备移除' : translate('Remove from Favorites'),
             style: style,
           ),
           Expanded(
@@ -1082,6 +1261,8 @@ class RecentPeerCard extends BasePeerCard {
   @override
   Future<List<MenuEntryBase<String>>> _buildMenuItems(
       BuildContext context) async {
+    final refreshFav = isWindows && !isWeb &&
+        context.findAncestorWidgetOfExactType<Stage1HomeShell>() != null;
     final List favs = (await bind.mainGetFav()).toList();
 
     final menuItems = await _buildConnectionMenuItems(context);
@@ -1097,9 +1278,11 @@ class RecentPeerCard extends BasePeerCard {
     }
 
     if (!favs.contains(peer.id)) {
-      menuItems.add(_addFavAction(peer.id));
+      menuItems.add(_addFavAction(peer.id, refreshFav: refreshFav));
     } else {
-      menuItems.add(_rmFavAction(peer.id, () async {}));
+      menuItems.add(_rmFavAction(peer.id, () async {
+        if (refreshFav) await bind.mainLoadFavPeers();
+      }));
     }
 
     if (gFFI.userModel.userName.isNotEmpty) {
@@ -1107,7 +1290,7 @@ class RecentPeerCard extends BasePeerCard {
     }
 
     menuItems.add(MenuEntryDivider());
-    menuItems.add(_removeAction(peer.id));
+    menuItems.add(_removeAction(context, peer.id));
     return menuItems;
   }
 
@@ -1127,13 +1310,15 @@ class FavoritePeerCard extends BasePeerCard {
   @override
   Future<List<MenuEntryBase<String>>> _buildMenuItems(
       BuildContext context) async {
+    final combined = isWindows && !isWeb &&
+        context.findAncestorWidgetOfExactType<Stage1DeviceGrid>()?.onManage != null;
     final menuItems = await _buildConnectionMenuItems(context);
     menuItems.add(MenuEntryDivider());
     if (isWindows) {
       menuItems.add(_createShortCutAction(peer.id));
     }
     if (isMobile || isDesktop || isWebDesktop) {
-      menuItems.add(_renameAction(peer.id));
+      menuItems.add(_renameAction(peer.id, refreshRecent: combined));
     }
     if (await bind.mainPeerHasPassword(id: peer.id)) {
       menuItems.add(_unrememberPasswordAction(peer.id));
@@ -1147,7 +1332,7 @@ class FavoritePeerCard extends BasePeerCard {
     }
 
     menuItems.add(MenuEntryDivider());
-    menuItems.add(_removeAction(peer.id));
+    menuItems.add(_removeAction(context, peer.id));
     return menuItems;
   }
 
@@ -1187,7 +1372,7 @@ class DiscoveredPeerCard extends BasePeerCard {
     }
 
     menuItems.add(MenuEntryDivider());
-    menuItems.add(_removeAction(peer.id));
+    menuItems.add(_removeAction(context, peer.id));
     return menuItems;
   }
 
@@ -1237,7 +1422,7 @@ class AddressBookPeerCard extends BasePeerCard {
     menuItems.add(_existIn());
     if (gFFI.abModel.current.canWrite()) {
       menuItems.add(MenuEntryDivider());
-      menuItems.add(_removeAction(peer.id));
+      menuItems.add(_removeAction(context, peer.id));
     }
     return menuItems;
   }

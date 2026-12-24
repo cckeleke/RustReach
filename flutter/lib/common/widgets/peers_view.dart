@@ -17,6 +17,8 @@ import '../../common.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import 'peer_card.dart';
+import '../../desktop/widgets/stage1_home_shell.dart';
+import '../../desktop/widgets/stage1_device_grid.dart';
 
 typedef PeerFilter = bool Function(Peer peer);
 typedef PeerCardBuilder = Widget Function(Peer peer);
@@ -67,7 +69,21 @@ RxList<RxString> get obslist => [peerSearchText, peerSort].obs;
 final peerSearchTextController =
     TextEditingController(text: peerSearchText.value);
 
+Widget homePeersView({required EdgeInsets? menuPadding,
+    required VoidCallback onManage, required VoidCallback onRecent}) =>
+    _PeersView(
+      key: const ValueKey('stage1-home-peers'),
+      peers: gFFI.recentPeersModel,
+      peerTabIndex: PeerTabIndex.recent,
+      peerCardBuilder: (peer) => RecentPeerCard(peer: peer, menuPadding: menuPadding),
+      favorites: FavoritePeersView(menuPadding: menuPadding),
+      onManage: onManage,
+      onRecent: onRecent,
+    );
+
 class _PeersView extends StatefulWidget {
+  final FavoritePeersView? favorites;
+  final VoidCallback? onManage, onRecent;
   final Peers peers;
   final PeerFilter? peerFilter;
   final PeerCardBuilder peerCardBuilder;
@@ -77,6 +93,7 @@ class _PeersView extends StatefulWidget {
       {required this.peers,
       required this.peerCardBuilder,
       required this.peerTabIndex,
+      this.favorites, this.onManage, this.onRecent,
       this.peerFilter,
       Key? key})
       : super(key: key);
@@ -113,6 +130,10 @@ class _PeersViewState extends State<_PeersView>
 
   @override
   void initState() {
+    if (widget.favorites != null) {
+      bind.mainLoadRecentPeers();
+      bind.mainLoadFavPeers();
+    }
     windowManager.addListener(this);
     WidgetsBinding.instance.addObserver(this);
     super.initState();
@@ -182,11 +203,74 @@ class _PeersViewState extends State<_PeersView>
     // We should avoid too many rebuilds. MacOS(m1, 14.6.1) on Flutter 3.19.6.
     // Continuous rebuilds of `ChangeNotifierProvider` will cause memory leak.
     // Simple demo can reproduce this issue.
+    final favorites = widget.favorites;
+    if (favorites != null) {
+      final fav = gFFI.favoritePeersModel;
+      return ListenableBuilder(
+        listenable: Listenable.merge([widget.peers, fav]),
+        builder: (context, _) => Obx(() {
+          final query = peerSearchText.value.trim().toLowerCase();
+          return FutureBuilder<({List<Peer> peers, int favorites})>(
+            future: _homeMatches(fav, query),
+            builder: (context, snapshot) {
+              if (snapshot.hasError) return Center(child: Text(translate('Error')));
+              final data = snapshot.data;
+              if (data == null) return const Center(child: CircularProgressIndicator());
+              if (snapshot.connectionState == ConnectionState.done &&
+                  query.isNotEmpty && data.peers.isEmpty) {
+                return Stage1EmptySearch(translate: translate, onClear: () {
+                  peerSearchTextController.clear();
+                  peerSearchText.value = '';
+                });
+              }
+              return Obx(() => Stage1DeviceGrid(translate: translate,
+                count: data.peers.length, favoriteCount: data.favorites,
+                searching: query.isNotEmpty, list: peerCardUiType.value == PeerUiType.list,
+                onManage: widget.onManage, onRecent: widget.onRecent,
+                itemBuilder: (context, index) {
+                  final peer = data.peers[index];
+                  return VisibilityDetector(
+                    key: ValueKey(_cardId(peer.id)), onVisibilityChanged: onVisibilityChanged,
+                    child: index < data.favorites
+                        ? favorites.peerCardBuilder(peer)
+                        : widget.peerCardBuilder(peer),
+                  );
+                },
+              ));
+            },
+          );
+        }),
+      );
+    }
     return ChangeNotifierProvider<Peers>.value(
       value: widget.peers,
       child: Consumer<Peers>(builder: (context, peers, child) {
         if (peers.peers.isEmpty) {
           gFFI.peerTabModel.setCurrentTabCachedPeers([]);
+          final recent = context.dependOnInheritedWidgetOfExactType<Stage1RecentLayout>();
+          if (recent != null) {
+            return recent.wrap(0, false, Center(child: Text(
+                translate('empty_recent_tip'), textAlign: TextAlign.center)));
+          }
+          final tab = widget.peerTabIndex;
+          if (isWindows &&
+              context.findAncestorWidgetOfExactType<Stage1HomeShell>() != null &&
+              (tab == PeerTabIndex.fav || tab == PeerTabIndex.lan)) {
+            final zh = translate('Connect') == '连接';
+            final message = zh
+                ? (tab == PeerTabIndex.lan ? '暂未发现局域网设备' : '还没有收藏设备')
+                : translate(_emptyMessages[peers.loadEvent] ?? 'Empty');
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                ),
+              ),
+            );
+          }
           return Center(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -213,6 +297,27 @@ class _PeersViewState extends State<_PeersView>
         }
       }),
     );
+  }
+
+  // Preserve source identity for each menu. Never put mixed rows in the
+  // single-category shift-selection cache.
+  Future<({List<Peer> peers, int favorites})> _homeMatches(Peers fav, String query) async {
+    final seen = <String>{};
+    final result = <Peer>[];
+    Future<void> append(List<Peer> peers, PeerTabIndex tab) async {
+      final candidates = peers.where((peer) => !seen.contains(peer.id)).toList();
+      final matches = query.isEmpty ? null : await Future.wait(
+          candidates.map((peer) => matchPeer(query, peer, tab)));
+      for (var i = 0; i < candidates.length && result.length < 1000; i++) {
+        if ((matches == null || matches[i]) && seen.add(candidates[i].id)) {
+          result.add(candidates[i]);
+        }
+      }
+    }
+    await append(fav.peers, PeerTabIndex.fav);
+    final count = result.length;
+    if (count < 1000) await append(widget.peers.peers, PeerTabIndex.recent);
+    return (peers: result, favorites: count);
   }
 
   onVisibilityChanged(VisibilityInfo info) {
@@ -263,7 +368,14 @@ class _PeersViewState extends State<_PeersView>
             // We should avoid too many rebuilds. Win10(Some machines) on Flutter 3.19.6.
             // Continuous rebuilds of `ListView.builder` will cause memory leak.
             // Simple demo can reproduce this issue.
-            final Widget child = Obx(() => stateGlobal.isPortrait.isTrue
+            final home = isWindows && context.findAncestorWidgetOfExactType<Stage1HomeShell>() != null;
+            final Widget child = Obx(() => home && !stateGlobal.isPortrait.isTrue &&
+                    peerCardUiType.value == PeerUiType.grid
+                ? Stage1DeviceGrid(translate: translate,
+                    count: peers.length,
+                    itemBuilder: (context, index) => buildOnePeer(peers[index], false),
+                  )
+                : stateGlobal.isPortrait.isTrue
                 ? ListView.builder(
                     itemCount: peers.length,
                     itemBuilder: (BuildContext context, int index) {
@@ -295,6 +407,22 @@ class _PeersViewState extends State<_PeersView>
               _curPeers.clear();
               _curPeers.addAll(peers.map((e) => e.id));
               _queryOnlines(true);
+            }
+            final recent = home
+                ? context.dependOnInheritedWidgetOfExactType<Stage1RecentLayout>()
+                : null;
+            if (recent != null) {
+              final searching = peerSearchText.value.trim().isNotEmpty;
+              return recent.wrap(peers.length, searching,
+                  searching && peers.isEmpty && snapshot.connectionState == ConnectionState.done
+                      ? Stage1EmptySearch(translate: translate, onClear: () {
+                          peerSearchTextController.clear();
+                          peerSearchText.value = '';
+                        })
+                      : Stage1DeviceGrid(translate: translate,
+                          count: peers.length, list: true,
+                          itemBuilder: (context, index) => buildOnePeer(peers[index], true),
+                        ));
             }
             return child;
           } else {

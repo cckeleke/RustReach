@@ -126,6 +126,8 @@ class PeerTabModel with ChangeNotifier {
 
   String tabTooltip(int index) {
     if (index >= 0 && index < tabNames.length) {
+      if (index == PeerTabIndex.fav.index && isWindows && !isWeb &&
+          translate('Connect') == '连接') return '常用设备';
       return translate(tabNames[index]);
     }
     return index.toString();

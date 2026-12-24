@@ -766,8 +766,9 @@ class ServerModel with ChangeNotifier {
         if (client.incomingVoiceCall) {
           if (isAndroid) {
             showVoiceCallDialog(client);
-          } else {
-            // Has incoming phone call, let's set the window on top.
+          } else if (!_clients[index].usesIncomingVoiceCallCard ||
+              !_clients[index].hasPendingVoiceCall) {
+            // Keep the legacy activation behavior outside the Windows card path.
             Future.delayed(Duration.zero, () {
               windowOnTop(null);
             });
@@ -886,6 +887,17 @@ class Client {
     data['incoming_voice_call'] = incomingVoiceCall;
     return data;
   }
+
+  bool get usesIncomingVoiceCallCard =>
+      isWindows &&
+      !isWeb &&
+      type_() == ClientType.remote &&
+      !bind.isIncomingOnly() &&
+      !bind.isOutgoingOnly() &&
+      !bind.isCustomClient();
+
+  bool get hasPendingVoiceCall =>
+      authorized && !disconnected && incomingVoiceCall && !inVoiceCall;
 
   ClientType type_() {
     if (isFileTransfer) {

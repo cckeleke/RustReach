@@ -10,6 +10,7 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
+import '../../desktop/widgets/stage1_workspace.dart';
 
 class MyGroup extends StatefulWidget {
   final EdgeInsets? menuPadding;
@@ -179,6 +180,20 @@ class _MyGroupState extends State<MyGroup> {
         }
         return true;
       }).toList();
+      if (Stage1Workspace.of(context) != null &&
+          deviceGroupItems.isEmpty && userItems.isEmpty &&
+          !gFFI.groupModel.groupLoading.value &&
+          gFFI.groupModel.groupLoadError.value.isEmpty) {
+        final searching = searchAccessibleItemNameText.value.isNotEmpty;
+        final zh = translate('Connect') == '连接';
+        return Center(
+          child: Text(searching
+              ? (zh ? '没有匹配的组或用户' : 'No matching groups or users')
+              : (zh ? '没有可访问的组或用户' : 'No accessible groups or users'),
+            textAlign: TextAlign.center,
+          ),
+        );
+      }
       listView(bool isPortrait) => ListView.builder(
           shrinkWrap: isPortrait,
           itemCount: deviceGroupItems.length + userItems.length,

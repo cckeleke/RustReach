@@ -14,6 +14,9 @@ import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
 import 'package:flutter_hbb/desktop/widgets/list_search_action_listener.dart';
 import 'package:flutter_hbb/desktop/widgets/menu_button.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_file_name_dialog.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_home_style.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_transfer_ui.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
@@ -167,8 +170,19 @@ class _FileManagerPageState extends State<FileManagerPage>
     return Overlay(key: _overlayKeyState.key, initialEntries: [
       OverlayEntry(builder: (_) {
         return willPopScope(Scaffold(
-          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          body: Row(
+          backgroundColor: isWindows && !isWeb
+              ? Stage1HomeStyle.canvas(context)
+              : Theme.of(context).scaffoldBackgroundColor,
+          body: isWindows && !isWeb && !bind.isIncomingOnly() &&
+                  !bind.isOutgoingOnly() && !bind.isCustomClient()
+              ? Stage1TransferLayout(
+                  local: dropArea(FileManagerView(model.localController, _ffi,
+                      _mouseFocusScope, stage1: true)),
+                  remote: dropArea(FileManagerView(model.remoteController, _ffi,
+                      _mouseFocusScope, stage1: true)),
+                  jobs: jobController,
+                )
+              : Row(
             children: [
               if (!isWeb)
                 Flexible(
@@ -202,12 +216,14 @@ class _FileManagerPageState extends State<FileManagerPage>
 
   Widget generateCard(Widget child) {
     return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.all(
-          Radius.circular(15.0),
-        ),
-      ),
+      decoration: isWindows && !isWeb
+          ? Stage1HomeStyle.panel(context)
+          : BoxDecoration(
+              color: Theme.of(context).cardColor,
+              borderRadius: BorderRadius.all(
+                Radius.circular(15.0),
+              ),
+            ),
       child: child,
     );
   }
@@ -426,7 +442,10 @@ class FileManagerView extends StatefulWidget {
   final FFI _ffi;
   final Rx<MouseFocusScope> _mouseFocusScope;
 
-  FileManagerView(this.controller, this._ffi, this._mouseFocusScope);
+  final bool stage1;
+
+  FileManagerView(this.controller, this._ffi, this._mouseFocusScope,
+      {this.stage1 = false});
 
   @override
   State<StatefulWidget> createState() => _FileManagerViewState();
@@ -455,6 +474,17 @@ class _FileManagerViewState extends State<FileManagerView> {
   double? _windowWidthPrev;
   double _fileTransferMinimumWidth = 0.0;
 
+  bool get _compactRows => widget.stage1 &&
+      _windowWidthPrev! < 460 * MediaQuery.textScalerOf(context).scale(14) / 14;
+
+  double get _rowHeight {
+    if (!widget.stage1) return kDesktopFileTransferRowHeight;
+    final scaler = MediaQuery.textScalerOf(context);
+    return _compactRows
+        ? 8 + (scaler.scale(14) + scaler.scale(12)) * 1.6
+        : max(42.0, 12 + scaler.scale(14) * 1.6);
+  }
+
   FileController get controller => widget.controller;
   bool get isLocal => widget.controller.isLocal;
   FFI get _ffi => widget._ffi;
@@ -480,10 +510,21 @@ class _FileManagerViewState extends State<FileManagerView> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.stage1) {
+      return LayoutBuilder(builder: (context, constraints) {
+        _handleColumnPorportions(constraints.maxWidth - 30);
+        return _pane(context);
+      });
+    }
     _handleColumnPorportions();
+    return _pane(context);
+  }
+
+  Widget _pane(BuildContext context) {
     return Container(
-      margin: const EdgeInsets.all(16.0),
+      margin: widget.stage1 ? EdgeInsets.zero : const EdgeInsets.all(16.0),
       padding: const EdgeInsets.all(8.0),
+      decoration: isWindows && !isWeb ? Stage1HomeStyle.panel(context) : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -512,13 +553,33 @@ class _FileManagerViewState extends State<FileManagerView> {
               ],
             ),
           ),
+          if (widget.stage1) ...[
+            const Divider(height: 8),
+            Stage1TransferAction(
+              controller: controller,
+              onPressed: () {
+                final otherSideData = controller.getOtherSideDirectoryData();
+                controller.sendFiles(selectedItems, otherSideData);
+                selectedItems.clear();
+              },
+            ),
+          ],
         ],
       ),
     );
   }
 
-  void _handleColumnPorportions() {
-    final windowWidthNow = MediaQuery.of(context).size.width;
+  void _handleColumnPorportions([double? paneWidth]) {
+    final windowWidthNow = paneWidth ?? MediaQuery.of(context).size.width;
+    if (_windowWidthPrev == null && paneWidth != null) {
+      _windowWidthPrev = paneWidth;
+      _fileTransferMinimumWidth = paneWidth * .14;
+      _nameColWidth.value = paneWidth * .36;
+      _modifiedColWidth.value = paneWidth * .27;
+      _typeColWidth.value = paneWidth * .16;
+      _sizeColWidth.value = paneWidth * .21;
+      return;
+    }
     if (_windowWidthPrev == null) {
       _windowWidthPrev = windowWidthNow;
       final defaultColumnWidth = windowWidthNow * 0.115;
@@ -563,6 +624,28 @@ class _FileManagerViewState extends State<FileManagerView> {
       child: Column(
         children: [
           // symbols
+          if (widget.stage1)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 2, 4, 6),
+              child: Row(children: [
+                Icon(isLocal ? Icons.computer_rounded : Icons.desktop_windows_outlined,
+                    size: 19, color: Stage1HomeStyle.accent(context)),
+                const SizedBox(width: 8),
+                Expanded(child: Text(
+                  translate(isLocal ? 'Local Computer' : 'Remote Computer'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                )),
+                FutureBuilder<String>(
+                  future: bind.sessionGetPlatform(
+                      sessionId: _ffi.sessionId, isRemote: !isLocal),
+                  builder: (_, snapshot) => getPlatformImage(
+                      snapshot.data ?? '', size: 18),
+                ),
+              ]),
+            )
+          else
           PreferredSize(
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
@@ -609,14 +692,15 @@ class _FileManagerViewState extends State<FileManagerView> {
                     padding: EdgeInsets.only(
                       right: 3,
                     ),
-                    child: RotatedBox(
-                      quarterTurns: 2,
-                      child: SvgPicture.asset(
-                        "assets/arrow.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                    ),
+                    child: widget.stage1
+                        ? TransferStyle.tool(context, Icons.arrow_back_rounded)
+                        : RotatedBox(
+                            quarterTurns: 2,
+                            child: SvgPicture.asset(
+                              "assets/arrow.svg",
+                              colorFilter: svgColor(Theme.of(context).tabBarTheme.labelColor),
+                            ),
+                          ),
                     color: Theme.of(context).cardColor,
                     hoverColor: Theme.of(context).hoverColor,
                     onPressed: () {
@@ -626,14 +710,15 @@ class _FileManagerViewState extends State<FileManagerView> {
                   ),
                   MenuButton(
                     tooltip: translate('Parent directory'),
-                    child: RotatedBox(
-                      quarterTurns: 3,
-                      child: SvgPicture.asset(
-                        "assets/arrow.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
-                    ),
+                    child: widget.stage1
+                        ? TransferStyle.tool(context, Icons.arrow_upward_rounded)
+                        : RotatedBox(
+                            quarterTurns: 3,
+                            child: SvgPicture.asset(
+                              "assets/arrow.svg",
+                              colorFilter: svgColor(Theme.of(context).tabBarTheme.labelColor),
+                            ),
+                          ),
                     color: Theme.of(context).cardColor,
                     hoverColor: Theme.of(context).hoverColor,
                     onPressed: () {
@@ -648,7 +733,9 @@ class _FileManagerViewState extends State<FileManagerView> {
                   padding: const EdgeInsets.symmetric(horizontal: 3.0),
                   child: Container(
                     decoration: BoxDecoration(
-                      color: Theme.of(context).cardColor,
+                      color: widget.stage1
+                          ? Stage1HomeStyle.canvas(context)
+                          : Theme.of(context).cardColor,
                       borderRadius: BorderRadius.all(
                         Radius.circular(8.0),
                       ),
@@ -806,6 +893,15 @@ class _FileManagerViewState extends State<FileManagerView> {
                           }
 
                           cancel() => close(false);
+                          if (widget.stage1) {
+                            return stage1FileNameDialog(
+                              context: context,
+                              controller: name,
+                              errorText: errorText,
+                              onSubmit: submit,
+                              onCancel: cancel,
+                            );
+                          }
                           return CustomAlertDialog(
                             title: Row(
                               mainAxisAlignment: MainAxisAlignment.center,
@@ -941,6 +1037,7 @@ class _FileManagerViewState extends State<FileManagerView> {
                         ),
                       ).marginOnly(left: 8),
                     )).marginOnly(left: 16),
+              if (!widget.stage1)
               Obx(() => ElevatedButton.icon(
                     style: ButtonStyle(
                       padding: MaterialStateProperty.all<EdgeInsetsGeometry>(
@@ -1013,7 +1110,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                           ),
                   )),
             ],
-          ).marginOnly(top: 8.0)
+          ).marginOnly(top: widget.stage1 ? 2.0 : 8.0),
+          if (widget.stage1) const Divider(height: 6),
         ],
       ),
     );
@@ -1060,6 +1158,8 @@ class _FileManagerViewState extends State<FileManagerView> {
         onPressed: () => mod_menu.showMenu(
           context: context,
           position: menuPos,
+          shape: widget.stage1 ? TransferStyle.menuShape(context) : null,
+          color: widget.stage1 ? Stage1HomeStyle.surface(context) : null,
           items: items
               .map(
                 (e) => e.build(
@@ -1119,7 +1219,7 @@ class _FileManagerViewState extends State<FileManagerView> {
           return;
         }
         _jumpToEntry(isLocal, searchResult.first, scrollController,
-            kDesktopFileTransferRowHeight);
+            _rowHeight);
       },
       onSearch: (buffer) {
         debugPrint("searching for $buffer");
@@ -1132,7 +1232,7 @@ class _FileManagerViewState extends State<FileManagerView> {
           return;
         }
         _jumpToEntry(isLocal, searchResult.first, scrollController,
-            kDesktopFileTransferRowHeight);
+            _rowHeight);
       },
       child: Obx(() {
         final entries = controller.directory.value.entries;
@@ -1180,6 +1280,8 @@ class _FileManagerViewState extends State<FileManagerView> {
               final future = mod_menu.showMenu(
                 context: context,
                 position: secondaryPosition,
+                shape: widget.stage1 ? TransferStyle.menuShape(context) : null,
+                color: widget.stage1 ? Stage1HomeStyle.surface(context) : null,
                 items: items,
               );
               future.then((value) {
@@ -1199,6 +1301,27 @@ class _FileManagerViewState extends State<FileManagerView> {
                 details.globalPosition.dy);
           }
 
+          if (widget.stage1) {
+            return Obx(() => Stage1FileRow(
+                  key: ValueKey(entry.name),
+                  entry: entry,
+                  size: sizeStr,
+                  modified: lastModifiedStr.trimRight(),
+                  type: typeStr,
+                  selected: selectedItems.items.contains(entry),
+                  targeted: rightClickEntry.value == entry,
+                  widths: _compactRows
+                      ? const []
+                      : [
+                          _nameColWidth.value,
+                          _modifiedColWidth.value,
+                          _typeColWidth.value,
+                        ],
+                  onTap: onTap,
+                  onSecondaryTap: onSecondaryTap,
+                  onSecondaryTapDown: onSecondaryTapDown,
+                ));
+          }
           return Padding(
             padding: EdgeInsets.symmetric(vertical: 1),
             child: Obx(() => Container(
@@ -1364,7 +1487,7 @@ class _FileManagerViewState extends State<FileManagerView> {
             Expanded(
               child: ListView.builder(
                 controller: scrollController,
-                itemExtent: kDesktopFileTransferRowHeight,
+                itemExtent: _rowHeight,
                 itemBuilder: (context, index) {
                   return rows.elementAt(index);
                 },
@@ -1474,9 +1597,9 @@ class _FileManagerViewState extends State<FileManagerView> {
     final items = selectedItems.items;
     final index = items.isEmpty ? -1 : entries.indexOf(items.last);
     final position = _fileListScrollController.position;
-    final first = (position.pixels / kDesktopFileTransferRowHeight).ceil();
+    final first = (position.pixels / _rowHeight).ceil();
     final last = ((position.pixels + position.viewportDimension) /
-                kDesktopFileTransferRowHeight)
+                _rowHeight)
             .floor() -
         1;
     return pageDelta(
@@ -1490,9 +1613,8 @@ class _FileManagerViewState extends State<FileManagerView> {
     if (selection.isEmpty) return;
     selectedItems.items.assignAll(selection.where((e) => !e.isDrive));
     final position = _fileListScrollController.position;
-    final top =
-        filteredEntries.indexOf(selection.last) * kDesktopFileTransferRowHeight;
-    final bottom = top + kDesktopFileTransferRowHeight;
+    final top = filteredEntries.indexOf(selection.last) * _rowHeight;
+    final bottom = top + _rowHeight;
     if (top < position.pixels) {
       _fileListScrollController.jumpTo(top);
     } else if (bottom > position.pixels + position.viewportDimension) {
@@ -1754,6 +1876,8 @@ class _FileManagerViewState extends State<FileManagerView> {
                     mod_menu.showMenu(
                         context: context,
                         position: RelativeRect.fromLTRB(x, y, x, y),
+                        shape: widget.stage1 ? TransferStyle.menuShape(context) : null,
+                        color: widget.stage1 ? Stage1HomeStyle.surface(context) : null,
                         elevation: 4,
                         items: menuItems
                             .map((e) => e.build(

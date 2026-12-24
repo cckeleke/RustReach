@@ -21,6 +21,7 @@ import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
+import '../widgets/stage1_session_ui.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
 import 'macos_full_screen_focus_recovery.dart';
@@ -1004,14 +1005,36 @@ class _RemotePageState extends State<RemotePage>
                   zoomCursor: _zoomCursor,
                 )));
     }
-    paints.add(
-      Positioned(
-        top: 10,
-        right: 10,
-        child: _buildRawTouchAndPointerRegion(
-            QualityMonitor(_ffi.qualityMonitorModel), null, null),
-      ),
-    );
+    if (isWindows && !isWeb) {
+      // Keep local controls outside raw remote input listeners.
+      paints.add(Positioned(
+        left: 16,
+        right: 16,
+        // Leave room for the top toolbar and its drag handle on short windows.
+        top: 64,
+        bottom: 16,
+        child: Align(
+          alignment: Alignment.bottomLeft,
+          child: Stage1SessionQualityMonitor(
+            model: _ffi.qualityMonitorModel,
+            onHide: () async {
+              await bind.sessionToggleOption(
+                  sessionId: _ffi.sessionId, value: 'show-quality-monitor');
+              _ffi.qualityMonitorModel.checkShowQualityMonitor(_ffi.sessionId);
+            },
+          ),
+        ),
+      ));
+    } else {
+      paints.add(
+        Positioned(
+          top: 10,
+          right: 10,
+          child: _buildRawTouchAndPointerRegion(
+              QualityMonitor(_ffi.qualityMonitorModel), null, null),
+        ),
+      );
+    }
     return Stack(
       children: paints,
     );

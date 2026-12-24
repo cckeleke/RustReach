@@ -25,6 +25,10 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
 import '../../models/platform_model.dart';
+import '../../desktop/widgets/stage1_device_grid.dart';
+import '../../desktop/widgets/stage1_home_style.dart';
+import '../../desktop/widgets/stage1_home_shell.dart';
+import '../../desktop/widgets/stage1_workspace.dart';
 
 class PeerTabPage extends StatefulWidget {
   const PeerTabPage({Key? key}) : super(key: key);
@@ -68,6 +72,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       ({dynamic hint}) => gFFI.groupModel.pull(force: hint == null),
     ),
   ];
+  bool _manageTabs = false;
   RelativeRect? mobileTabContextMenuPos;
 
   final isOptVisiableFixed = isOptionFixed(kOptionPeerTabVisible);
@@ -102,6 +107,23 @@ class _PeerTabPageState extends State<PeerTabPage>
   @override
   Widget build(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
+    if (isWindows && context.findAncestorWidgetOfExactType<Stage1HomeShell>() != null) {
+      final zh = translate('Connect') == '连接';
+      final current = model.currentTab;
+      final scope = Stage1Workspace.of(context);
+      if (scope != null && scope.section != Stage1Section.recent &&
+          !_manageTabs && !model.multiSelectionMode &&
+          current == PeerTabIndex.recent.index && !isOptionFixed(kOptionPeerTabIndex) &&
+          model.visibleEnabledOrderedIndexs.contains(current) &&
+          model.visibleEnabledOrderedIndexs.contains(PeerTabIndex.fav.index)) {
+        return Obx(() => peerCardUiType.value == PeerUiType.tile
+            ? _singleCategory(context, model, zh)
+            : homePeersView(menuPadding: _menuPadding(),
+                onManage: () => setState(() => _manageTabs = true),
+                onRecent: () => scope.open(Stage1Section.recent)));
+      }
+      return _singleCategory(context, model, zh);
+    }
     Widget selectionWrap(Widget widget) {
       return model.multiSelectionMode ? createMultiSelectionBar(model) : widget;
     }
@@ -135,6 +157,52 @@ class _PeerTabPageState extends State<PeerTabPage>
     );
   }
 
+  Widget _singleCategory(BuildContext context, PeerTabModel model, bool zh) {
+      final current = model.currentTab;
+      final recent = Stage1Workspace.of(context)?.section == Stage1Section.recent &&
+          current == PeerTabIndex.recent.index && model.visibleEnabledOrderedIndexs.contains(current);
+      final header = SizedBox(height: 36, child: model.multiSelectionMode
+            ? createMultiSelectionBar(model)
+            : Row(children: [
+                Expanded(child: _manageTabs
+                    ? visibleContextMenuListener(_createSwitchBar(context))
+                    : recent ? const SizedBox.shrink()
+                    : Text(model.visibleEnabledOrderedIndexs.isEmpty ? ''
+                        : zh && current == PeerTabIndex.recent.index
+                            ? '最近连接' : model.tabTooltip(current),
+                        maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
+                if (recent) ...[
+                  if (model.currentTabCachedPeers.isNotEmpty) _createMultiSelection(),
+                ] else
+                  ..._landscapeRightActions(context, header: true),
+                TextButton.icon(
+                  key: const ValueKey('stage1-manage-tabs'),
+                  onPressed: () => setState(() => _manageTabs = !_manageTabs),
+                  icon: Icon(_manageTabs ? Icons.close : Icons.tune_rounded, size: 16),
+                  label: Text(_manageTabs ? translate('Close') : zh ? '管理' : translate('Change view')),
+                  style: TextButton.styleFrom(foregroundColor: Stage1HomeStyle.accent(context)),
+                ),
+              ]));
+      if (recent) {
+        return Stage1RecentLayout(
+            translate: translate,
+          actions: header,
+          showTitle: !_manageTabs && !model.multiSelectionMode,
+          child: entries[current].widget,
+        );
+      }
+      return Column(children: [header, _createPeersView()]);
+  }
+
+  static const _windowsCategoryIcons = [
+    Icons.access_time,
+    Icons.star_border,
+    Icons.explore_outlined,
+    Icons.contact_page_outlined,
+    Icons.devices_outlined,
+  ];
+
   Widget _createSwitchBar(BuildContext context) {
     final model = Provider.of<PeerTabModel>(context);
     var counter = -1;
@@ -142,7 +210,9 @@ class _PeerTabPageState extends State<PeerTabPage>
         buildDefaultDragHandles: false,
         onReorder: model.reorder,
         scrollDirection: Axis.horizontal,
-        physics: NeverScrollableScrollPhysics(),
+        physics: isWindows
+            ? const ClampingScrollPhysics()
+            : const NeverScrollableScrollPhysics(),
         children: model.visibleEnabledOrderedIndexs.map((t) {
           final selected = model.currentTab == t;
           final color = selected
@@ -166,7 +236,14 @@ class _PeerTabPageState extends State<PeerTabPage>
                     message: model.tabTooltip(t),
                     onTriggered: isMobile ? mobileShowTabVisibilityMenu : null,
                     child: InkWell(
-                      child: Container(
+                      child: isWindows
+                          ? Stage1HomeTab(
+                              icon: _windowsCategoryIcons[t],
+                              label: model.tabTooltip(t),
+                              selected: selected,
+                              hovered: hover.value,
+                            )
+                          : Container(
                         decoration: (hover.value
                             ? (selected ? decoBorder : deco)
                             : (selected ? decoBorder : null)),
@@ -392,8 +469,18 @@ class _PeerTabPageState extends State<PeerTabPage>
         context: context,
         toolTip: translate('Delete'),
         onTap: () {
+          final stage1 = Stage1Workspace.of(context) != null;
+          final tab = model.currentTab;
+          final peersToRemove = stage1 ? model.selectedPeers.toList() : null;
+          final addressBook = stage1 && tab == PeerTabIndex.ab.index
+              ? gFFI.abModel.current : null;
           onSubmit() async {
-            final peers = model.selectedPeers;
+            if (stage1 && (model.currentTab != tab ||
+                (addressBook != null &&
+                    (addressBook != gFFI.abModel.current || !addressBook.canWrite())))) {
+              return;
+            }
+            final peers = peersToRemove ?? model.selectedPeers;
             switch (model.currentTab) {
               case 0:
                 for (var p in peers) {
@@ -425,6 +512,18 @@ class _PeerTabPageState extends State<PeerTabPage>
             if (model.currentTab != 3) showToast(translate('Successful'));
           }
 
+          if (peersToRemove != null) {
+            final count = peersToRemove.length;
+            if (count == 0 || addressBook?.canWrite() == false) return;
+            showStage1PeerRemovalConfirmation(
+              context,
+              title: "${translate('Delete')} ($count)?",
+              cancel: translate('Cancel'),
+              remove: translate('Delete'),
+              onRemove: onSubmit,
+            );
+            return;
+          }
           deleteConfirmDialog(onSubmit, translate('Delete'));
         },
         child: Icon(Icons.delete, color: Colors.red));
@@ -437,7 +536,8 @@ class _PeerTabPageState extends State<PeerTabPage>
           model.currentTab != PeerTabIndex.recent.index, // show based on recent
       child: _hoverAction(
         context: context,
-        toolTip: translate('Add to Favorites'),
+        toolTip: isWindows && !isWeb && translate('Connect') == '连接'
+                ? '添加常用设备' : translate('Add to Favorites'),
         onTap: () async {
           final peers = model.selectedPeers;
           final favs = (await bind.mainGetFav()).toList();
@@ -572,10 +672,23 @@ class _PeerTabPageState extends State<PeerTabPage>
       !gFFI.abModel.legacyMode.value &&
       gFFI.abModel.current.canWrite();
 
-  List<Widget> _landscapeRightActions(BuildContext context) {
+  List<Widget> _landscapeRightActions(BuildContext context, {bool header = false}) {
     final model = Provider.of<PeerTabModel>(context);
     return [
-      const PeerSearchBar().marginOnly(right: 13),
+      if (!header) const PeerSearchBar().marginOnly(right: 13),
+      if (header &&
+          model.currentTab == PeerTabIndex.lan.index &&
+          model.visibleEnabledOrderedIndexs.contains(model.currentTab))
+        Stage1HomeIconButton(
+          icon: Icons.refresh_rounded,
+          tooltip: translate('Connect') == '连接'
+              ? '重新扫描局域网'
+              : 'Scan local network again',
+          onPressed: () {
+            bind.mainLoadLanPeers();
+            bind.mainDiscover();
+          },
+        ),
       _createRefresh(
           index: PeerTabIndex.ab, loading: gFFI.abModel.currentAbLoading),
       _createRefresh(
@@ -584,7 +697,7 @@ class _PeerTabPageState extends State<PeerTabPage>
         offstage: model.currentTabCachedPeers.isEmpty,
         child: _createMultiSelection(),
       ),
-      _createPeerViewTypeSwitch(context),
+      if (!header) _createPeerViewTypeSwitch(context),
       Offstage(
         offstage: model.currentTab == PeerTabIndex.recent.index,
         child: PeerSortDropdown(),

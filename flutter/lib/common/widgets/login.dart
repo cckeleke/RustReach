@@ -699,6 +699,14 @@ class LoginWidgetUserPass extends StatelessWidget {
 
 const kAuthReqTypeOidc = 'oidc/';
 
+bool get _useStage1AccountDialogs =>
+    isWindows &&
+    !isWeb &&
+    !kUseCompatibleUiMode &&
+    !bind.isIncomingOnly() &&
+    !bind.isOutgoingOnly() &&
+    !bind.isCustomClient();
+
 Future<bool?>? _activeLoginDialog;
 
 // call this directly
@@ -721,6 +729,7 @@ Future<bool?> _openLoginDialogOnce() async {
 }
 
 Future<bool?> _openLoginDialog() async {
+  final stage1 = _useStage1AccountDialogs;
   final hideAccountPasswordLogin =
       bind.mainGetBuildinOption(key: kOptionHideAccountPasswordLogin) == 'Y';
   var username =
@@ -908,7 +917,16 @@ Future<bool?> _openLoginDialog() async {
                 const SizedBox(
                   height: 8.0,
                 ),
-                if (!hideAccountPasswordLogin)
+                if (!hideAccountPasswordLogin && stage1)
+                  Row(children: [
+                    const Expanded(child: Divider()),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Text(translate('or')),
+                    ),
+                    const Expanded(child: Divider()),
+                  ])
+                else if (!hideAccountPasswordLogin)
                   Center(
                       child: Text(
                     translate('or'),
@@ -983,7 +1001,12 @@ Future<bool?> _openLoginDialog() async {
     return CustomAlertDialog(
       title: title,
       titlePadding: titlePadding,
-      contentBoxConstraints: BoxConstraints(minWidth: 400),
+      contentBoxConstraints: BoxConstraints(
+        minWidth: isWindows && !isWeb && !bind.isIncomingOnly() &&
+                !bind.isOutgoingOnly() && !bind.isCustomClient()
+            ? (MediaQuery.sizeOf(context).width - 32).clamp(0.0, 400.0).toDouble()
+            : 400,
+      ),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -1018,6 +1041,7 @@ Future<bool?> _openLoginDialog() async {
 
 Future<bool?> verificationCodeDialog(
     UserPayload? user, String? secret, bool isEmailVerification) async {
+  final stage1 = _useStage1AccountDialogs;
   var autoLogin = true;
   var isInProgress = false;
   String? errorText;
@@ -1090,7 +1114,13 @@ Future<bool?> verificationCodeDialog(
                   readOnly: true,
                   controller: TextEditingController(text: user?.email),
                 ).workaroundFreezeLinuxMint()),
-            isEmailVerification ? const SizedBox(height: 8) : const Offstage(),
+            if (stage1) ...[
+              if (isEmailVerification && user?.email != null)
+                const SizedBox(height: 12),
+            ] else if (isEmailVerification)
+              const SizedBox(height: 8)
+            else
+              const Offstage(),
             codeField,
             /*
             CheckboxListTile(
@@ -1108,7 +1138,10 @@ Future<bool?> verificationCodeDialog(
             ),
             */
             // NOT use Offstage to wrap LinearProgressIndicator
-            if (isInProgress) const LinearProgressIndicator(),
+            if (isInProgress) ...[
+              if (stage1) const SizedBox(height: 12),
+              const LinearProgressIndicator(),
+            ],
           ],
         ),
         onCancel: close,
@@ -1134,11 +1167,13 @@ void logOutConfirmDialog() {
       gFFI.userModel.logOut();
     }
 
+    final stage1 = _useStage1AccountDialogs;
     return CustomAlertDialog(
+      title: stage1 ? Text(translate("Logout")) : null,
       content: Text(translate("logout_tip")),
       actions: [
         dialogButton(translate("Cancel"), onPressed: close, isOutline: true),
-        dialogButton(translate("OK"), onPressed: submit),
+        dialogButton(translate(stage1 ? "Logout" : "OK"), onPressed: submit),
       ],
       onSubmit: submit,
       onCancel: close,

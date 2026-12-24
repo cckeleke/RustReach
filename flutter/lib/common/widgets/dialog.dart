@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_wait_accept.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
@@ -69,7 +70,16 @@ class RegexValidationRule extends ValidationRule {
   }
 }
 
+bool get _useStage1SecurityDialogs =>
+    isWindows &&
+    !isWeb &&
+    !kUseCompatibleUiMode &&
+    !bind.isIncomingOnly() &&
+    !bind.isOutgoingOnly() &&
+    !bind.isCustomClient();
+
 void changeIdDialog() {
+  final stage1 = _useStage1SecurityDialogs;
   var newId = "";
   var msg = "";
   var isInProgress = false;
@@ -134,6 +144,7 @@ void changeIdDialog() {
             decoration: InputDecoration(
                 labelText: translate('Your new ID'),
                 errorText: msg.isEmpty ? null : translate(msg),
+                errorMaxLines: stage1 ? 4 : null,
                 suffixText: '${rxId.value.length}/16',
                 suffixStyle: const TextStyle(fontSize: 12, color: Colors.grey)),
             inputFormatters: [
@@ -158,6 +169,24 @@ void changeIdDialog() {
                     spacing: 4,
                     children: rules.map((e) {
                       var checked = e.validate(rxId.value);
+                      if (stage1) {
+                        final colors = Theme.of(context).colorScheme;
+                        final ink = checked
+                            ? colors.onSecondaryContainer
+                            : colors.onSurface;
+                        return Chip(
+                          avatar: Icon(
+                            checked ? Icons.check : Icons.circle_outlined,
+                            size: 16,
+                            color: ink,
+                          ),
+                          label: Text(e.name, style: TextStyle(color: ink)),
+                          backgroundColor: checked
+                              ? colors.secondaryContainer
+                              : colors.surface,
+                          side: BorderSide(color: colors.outlineVariant),
+                        );
+                      }
                       return Chip(
                           label: Text(
                             e.name,
@@ -1121,7 +1150,9 @@ _connectDialog(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(Icons.password_rounded, color: MyTheme.accent),
-          Text(translate('Password Required')).paddingOnly(left: 10),
+          (isWindows && !isWeb && !bind.isIncomingOnly() && !bind.isOutgoingOnly() && !bind.isCustomClient())
+              ? Flexible(child: Text(translate('Password Required')).paddingOnly(left: 10))
+              : Text(translate('Password Required')).paddingOnly(left: 10),
         ],
       ),
       content: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -1394,7 +1425,8 @@ void showElevationError(SessionID sessionId, String type, String title,
 }
 
 void showWaitAcceptDialog(SessionID sessionId, String type, String title,
-    String text, OverlayDialogManager dialogManager) {
+    String text, OverlayDialogManager dialogManager,
+    {String peerId = '', ConnType? connType}) {
   dialogManager.dismissAll();
   dialogManager.show((setState, close, context) {
     onCancel() {
@@ -1403,7 +1435,23 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
 
     return CustomAlertDialog(
       title: null,
-      content: msgboxContent(type, title, text),
+      content: isWindows &&
+              !isWeb &&
+              (connType == ConnType.defaultConn ||
+                  connType == ConnType.fileTransfer) &&
+              title == 'Prompt' &&
+              text ==
+                  'Please wait for the remote side to accept your session request...' &&
+              Stage1WaitAccept.supports(peerId) &&
+              !bind.isIncomingOnly() &&
+              !bind.isOutgoingOnly() &&
+              !bind.isCustomClient()
+          ? Stage1WaitAccept(
+              peerId: peerId,
+              alias: bind.mainGetPeerOptionSync(id: peerId, key: 'alias'),
+              file: connType == ConnType.fileTransfer,
+              message: translate(text))
+          : msgboxContent(type, title, text),
       actions: [
         dialogButton('Cancel', onPressed: onCancel, isOutline: true),
       ],
@@ -1837,7 +1885,16 @@ void showConfirmSwitchSidesDialog(
   });
 }
 
-customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
+typedef SessionImageQuality = ({
+  double quality,
+  double fps,
+  bool showFps,
+  bool showMoreQuality,
+  Future<void> Function({double? quality, double? fps}) setValues,
+});
+
+Future<SessionImageQuality> loadSessionImageQuality(
+    SessionID sessionId, String id, FFI ffi) async {
   double initQuality = kDefaultQuality;
   double initFps = kDefaultFps;
   bool qualitySet = false;
@@ -1848,13 +1905,12 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
     direct =
         ConnectionTypeState.find(id).direct.value == ConnectionType.strDirect;
   } catch (_) {}
-  bool hideFps = (await bind.mainIsUsingPublicServer() && direct != true) ||
-      versionCmp(ffi.ffiModel.pi.version, '1.2.0') < 0;
-  bool hideMoreQuality =
-      (await bind.mainIsUsingPublicServer() && direct != true) ||
-          versionCmp(ffi.ffiModel.pi.version, '1.2.2') < 0;
+  final restricted = await bind.mainIsUsingPublicServer() && direct != true;
+  final hideFps = restricted || versionCmp(ffi.ffiModel.pi.version, '1.2.0') < 0;
+  final hideMoreQuality =
+      restricted || versionCmp(ffi.ffiModel.pi.version, '1.2.2') < 0;
 
-  setCustomValues({double? quality, double? fps}) async {
+  Future<void> setCustomValues({double? quality, double? fps}) async {
     debugPrint("setCustomValues quality:$quality, fps:$fps");
     if (quality != null) {
       qualitySet = true;
@@ -1877,11 +1933,6 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
     }
   }
 
-  final btnClose = dialogButton('Close', onPressed: () async {
-    await setCustomValues();
-    ffi.dialogManager.dismissAll();
-  });
-
   // quality
   final quality = await bind.sessionGetCustomImageQuality(sessionId: sessionId);
   initQuality = quality != null && quality.isNotEmpty
@@ -1897,17 +1948,32 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
   initFps = fpsOption == null
       ? kDefaultFps
       : double.tryParse(fpsOption) ?? kDefaultFps;
-  if (initFps < kMinFps || initFps > kMaxFps) {
+  if (!initFps.isFinite || initFps < kMinFps || initFps > kMaxFps) {
     initFps = kDefaultFps;
   }
 
+  return (
+    quality: initQuality,
+    fps: initFps,
+    showFps: !hideFps,
+    showMoreQuality: !hideMoreQuality,
+    setValues: setCustomValues,
+  );
+}
+
+customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
+  final options = await loadSessionImageQuality(sessionId, id, ffi);
+  final btnClose = dialogButton('Close', onPressed: () async {
+    await options.setValues();
+    ffi.dialogManager.dismissAll();
+  });
   final content = customImageQualityWidget(
-      initQuality: initQuality,
-      initFps: initFps,
-      setQuality: (v) => setCustomValues(quality: v),
-      setFps: (v) => setCustomValues(fps: v),
-      showFps: !hideFps,
-      showMoreQuality: !hideMoreQuality);
+      initQuality: options.quality,
+      initFps: options.fps,
+      setQuality: (v) => options.setValues(quality: v),
+      setFps: (v) => options.setValues(fps: v),
+      showFps: options.showFps,
+      showMoreQuality: options.showMoreQuality);
   msgBoxCommon(ffi.dialogManager, 'Custom Image Quality', content, [btnClose]);
 }
 
@@ -2159,6 +2225,7 @@ void editAbPeerNoteDialog(String id) {
 
 void renameDialog(
     {required String oldName,
+    bool peerAlias = false,
     FormFieldValidator<String>? validator,
     required ValueChanged<String> onSubmit,
     Function? onCancel}) async {
@@ -2180,6 +2247,43 @@ void renameDialog(
     cancel() {
       onCancel?.call();
       close();
+    }
+
+    if (peerAlias && isWindows && !isWeb &&
+        !bind.isIncomingOnly() && !bind.isOutgoingOnly() && !bind.isCustomClient()) {
+      final zh = translate('Connect') == '连接';
+      return CustomAlertDialog(
+        title: Row(children: [
+          Expanded(child: Text(zh ? '修改备注名' : translate('Rename'))),
+          IconButton(
+              tooltip: translate('Close'),
+              onPressed: cancel,
+              icon: const Icon(Icons.close, size: 18),
+              constraints: const BoxConstraints.tightFor(width: 36, height: 36)),
+        ]),
+        content: SizedBox(
+          width: 347,
+          child: Form(
+            key: formKey,
+            child: TextFormField(
+              controller: controller,
+              autofocus: true,
+              decoration: InputDecoration(
+                  hintText: zh ? '备注名' : translate('Alias'),
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 11)),
+              validator: validator,
+            ),
+          ),
+        ),
+        actions: [
+          OutlinedButton(onPressed: cancel, child: Text(translate('Cancel'))),
+          ElevatedButton(onPressed: submit, child: Text(translate('Save'))),
+        ],
+        onSubmit: submit,
+        onCancel: cancel,
+      );
     }
 
     return CustomAlertDialog(
@@ -2298,6 +2402,7 @@ void change2fa({Function()? callback}) async {
     }
     return;
   }
+  final stage1 = _useStage1SecurityDialogs;
   var new2fa = (await bind.mainGenerate2Fa());
   final secretRegex = RegExp(r'secret=([^&]+)');
   final secret = secretRegex.firstMatch(new2fa)?.group(1);
@@ -2326,6 +2431,22 @@ void change2fa({Function()? callback}) async {
 
     getOnSubmit() => codeField.isReady ? onVerify : null;
 
+    final qr = SizedBox(
+      width: 160,
+      height: 160,
+      child: QrImageView(
+        backgroundColor: Colors.white,
+        data: new2fa,
+        version: QrVersions.auto,
+        size: 160,
+        gapless: false,
+      ),
+    );
+    final manualCode = SelectableText(
+      secret ?? '',
+      style: const TextStyle(fontSize: 12),
+    );
+
     return CustomAlertDialog(
       title: Text(translate("enable-2fa-title")),
       content: Column(
@@ -2334,18 +2455,23 @@ void change2fa({Function()? callback}) async {
           SelectableText(translate("enable-2fa-desc"),
                   style: TextStyle(fontSize: 12))
               .marginOnly(bottom: 12),
-          SizedBox(
-              width: 160,
-              height: 160,
-              child: QrImageView(
-                backgroundColor: Colors.white,
-                data: new2fa,
-                version: QrVersions.auto,
-                size: 160,
-                gapless: false,
-              )).marginOnly(bottom: 6),
-          SelectableText(secret ?? '', style: TextStyle(fontSize: 12))
-              .marginOnly(bottom: 12),
+          if (stage1)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                children: [qr, const SizedBox(height: 8), manualCode],
+              ),
+            )
+          else ...[
+            qr.marginOnly(bottom: 6),
+            manualCode.marginOnly(bottom: 12),
+          ],
           Row(children: [Expanded(child: codeField)]),
         ],
       ),
@@ -2712,6 +2838,7 @@ void changeUnlockPinDialog(String oldPin, Function() callback) {
   final confirmController = TextEditingController(text: oldPin);
   String? pinErrorText;
   String? confirmationErrorText;
+  final stage1 = _useStage1SecurityDialogs;
   final maxLength = bind.mainMaxEncryptLen();
   gFFI.dialogManager.show((setState, close, context) {
     submit() async {
@@ -2748,6 +2875,7 @@ void changeUnlockPinDialog(String oldPin, Function() callback) {
             errorText: pinErrorText,
             maxLength: maxLength,
           ),
+          if (stage1) const SizedBox(height: 8),
           DialogTextField(
             title: translate('Confirmation'),
             controller: confirmController,
@@ -2807,8 +2935,7 @@ void checkUnlockPinDialog(String correctPin, Function() passCallback) {
 
 void confrimDeleteTrustedDevicesDialog(
     RxList<TrustedDevice> trustedDevices, RxList<Uint8List> selectedDevices) {
-  CommonConfirmDialog(gFFI.dialogManager, '${translate('Confirm Delete')}?',
-      () async {
+  Future<void> remove() async {
     if (selectedDevices.isEmpty) return;
     try {
       if (selectedDevices.length == trustedDevices.length) {
@@ -2826,6 +2953,29 @@ void confrimDeleteTrustedDevicesDialog(
     } catch (error) {
       showToast(error.toString());
     }
+  }
+
+  final title = '${translate('Confirm Delete')}?';
+  if (!_useStage1SecurityDialogs) {
+    CommonConfirmDialog(gFFI.dialogManager, title, remove);
+    return;
+  }
+  gFFI.dialogManager.show((setState, close, context) {
+    submit() {
+      close();
+      remove();
+    }
+
+    return CustomAlertDialog(
+      title: Text(title),
+      content: Text(translate('Manage trusted devices')),
+      actions: [
+        dialogButton('Cancel', onPressed: close, isOutline: true),
+        dialogButton('Delete', onPressed: submit),
+      ],
+      onSubmit: submit,
+      onCancel: close,
+    );
   });
 }
 
@@ -2852,11 +3002,13 @@ void manageTrustedDeviceDialog() async {
     showToast(error.toString());
     return;
   }
+  final stage1 = _useStage1SecurityDialogs;
   RxList<Uint8List> selectedDevices = RxList.empty();
   gFFI.dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
       title: Text(translate("Manage trusted devices")),
-      content: trustedDevicesTable(trustedDevices, selectedDevices),
+      content: trustedDevicesTable(trustedDevices, selectedDevices,
+          stage1: stage1),
       actions: [
         Obx(() => dialogButton(translate("Delete"),
                 onPressed: selectedDevices.isEmpty
@@ -2958,7 +3110,8 @@ class TrustedDevice {
 }
 
 Widget trustedDevicesTable(
-    RxList<TrustedDevice> devices, RxList<Uint8List> selectedDevices) {
+    RxList<TrustedDevice> devices, RxList<Uint8List> selectedDevices,
+    {bool stage1 = false}) {
   RxBool selectAll = false.obs;
   setSelectAll() {
     if (selectedDevices.isNotEmpty &&
@@ -2975,55 +3128,63 @@ Widget trustedDevicesTable(
   selectedDevices.listen((_) {
     setSelectAll();
   });
-  return FittedBox(
-    child: Obx(() => DataTable(
-          columns: [
-            DataColumn(
-                label: Checkbox(
-              value: selectAll.value,
+  final table = Obx(() => DataTable(
+        columns: [
+          DataColumn(
+              label: Checkbox(
+            value: selectAll.value,
+            onChanged: (value) {
+              if (value == true) {
+                selectedDevices.clear();
+                selectedDevices.addAll(devices.map((e) => e.recordId));
+              } else {
+                selectedDevices.clear();
+              }
+            },
+          )),
+          DataColumn(label: Text(translate('Platform'))),
+          DataColumn(label: Text(translate('ID'))),
+          DataColumn(label: Text(translate('Username'))),
+          DataColumn(label: Text(translate('Days remaining'))),
+        ],
+        rows: devices.map((device) {
+          return DataRow(cells: [
+            DataCell(Checkbox(
+              value: selectedDevices.contains(device.recordId),
               onChanged: (value) {
-                if (value == true) {
-                  selectedDevices.clear();
-                  selectedDevices.addAll(devices.map((e) => e.recordId));
+                if (value == null) return;
+                if (value) {
+                  selectedDevices.remove(device.recordId);
+                  selectedDevices.add(device.recordId);
                 } else {
-                  selectedDevices.clear();
+                  selectedDevices.remove(device.recordId);
                 }
               },
             )),
-            DataColumn(label: Text(translate('Platform'))),
-            DataColumn(label: Text(translate('ID'))),
-            DataColumn(label: Text(translate('Username'))),
-            DataColumn(label: Text(translate('Days remaining'))),
-          ],
-          rows: devices.map((device) {
-            return DataRow(cells: [
-              DataCell(Checkbox(
-                value: selectedDevices.contains(device.recordId),
-                onChanged: (value) {
-                  if (value == null) return;
-                  if (value) {
-                    selectedDevices.remove(device.recordId);
-                    selectedDevices.add(device.recordId);
-                  } else {
-                    selectedDevices.remove(device.recordId);
-                  }
-                },
-              )),
-              DataCell(Text(device.platform)),
-              DataCell(Text(device.id)),
-              DataCell(Text(device.name)),
-              DataCell(Row(mainAxisSize: MainAxisSize.min, children: [
-                Text(device.daysRemaining()),
-                if (device.expiresAt != 0)
-                  IconButton(
-                    icon: Icon(Icons.refresh),
-                    tooltip: translate('Renew trust'),
-                    onPressed: () =>
-                        renewTrustedDevice(device, devices, selectedDevices),
-                  ),
-              ])),
-            ]);
-          }).toList(),
-        )),
-  );
+            DataCell(Text(device.platform)),
+            DataCell(Text(device.id)),
+            DataCell(Text(device.name)),
+            DataCell(Row(mainAxisSize: MainAxisSize.min, children: [
+              Text(device.daysRemaining()),
+              if (device.expiresAt != 0)
+                IconButton(
+                  icon: Icon(Icons.refresh),
+                  tooltip: translate('Renew trust'),
+                  onPressed: () =>
+                      renewTrustedDevice(device, devices, selectedDevices),
+                ),
+            ])),
+          ]);
+        }).toList(),
+      ));
+  if (!stage1) return FittedBox(child: table);
+  return Obx(() => devices.isEmpty
+      ? Padding(
+          padding: const EdgeInsets.symmetric(vertical: 16),
+          child: Text(translate('Empty'), textAlign: TextAlign.center),
+        )
+      : SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: table,
+        ));
 }

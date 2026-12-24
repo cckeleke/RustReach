@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../consts.dart';
+import '../../desktop/widgets/stage1_home_style.dart';
 import '../../desktop/widgets/tabbar_widget.dart';
 import '../../models/chat_model.dart';
 import '../../models/model.dart';
@@ -60,11 +61,15 @@ class DraggableChatWindow extends StatelessWidget {
                 resizeToAvoidBottomInset: false,
                 appBar: CustomAppBar(
                   onPanUpdate: onPanUpdate,
+                  opaqueDragArea: _isWindowsRemoteChat,
                   appBar: (isDesktop || isWebDesktop)
                       ? _buildDesktopAppBar(context)
                       : _buildMobileAppBar(context),
                 ),
-                body: ChatPage(chatModel: chatModel),
+                body: ChatPage(
+                  chatModel: chatModel,
+                  type: _isWindowsRemoteChat ? ChatPageType.desktopRemote : null,
+                ),
               );
               return Container(
                   decoration:
@@ -117,9 +122,17 @@ class DraggableChatWindow extends StatelessWidget {
     );
   }
 
+  bool get _isWindowsRemoteChat =>
+      isWindows &&
+      !isWeb &&
+      chatModel.parent.target?.connType == ConnType.defaultConn;
+
   Widget _buildDesktopAppBar(BuildContext context) {
+    final stage1 = _isWindowsRemoteChat && !bind.isIncomingOnly() &&
+        !bind.isOutgoingOnly() && !bind.isCustomClient();
     return Container(
       decoration: BoxDecoration(
+          color: stage1 ? Stage1HomeStyle.surface(context) : null,
           border: Border(
               bottom: BorderSide(
                   color: Theme.of(context).hintColor.withOpacity(0.4)))),
@@ -132,18 +145,19 @@ class DraggableChatWindow extends StatelessWidget {
               child: Obx(() => Opacity(
                   opacity: chatModel.isWindowFocus.value ? 1.0 : 0.4,
                   child: Row(children: [
-                    Icon(Icons.chat_bubble_outline,
-                        size: 20, color: Theme.of(context).colorScheme.primary),
+                    Icon(stage1 ? Icons.chat_bubble_outline_rounded : Icons.chat_bubble_outline,
+                        size: stage1 ? 18 : 20,
+                        color: stage1 ? Stage1HomeStyle.accent(context) : Theme.of(context).colorScheme.primary),
                     SizedBox(width: 6),
                     Text(translate("Chat"))
                   ])))),
           Padding(
               padding: EdgeInsets.all(2),
               child: ActionIcon(
-                message: 'Close',
-                icon: IconFont.close,
+                message: _isWindowsRemoteChat ? 'Minimize' : 'Close',
+                icon: _isWindowsRemoteChat ? IconFont.min : IconFont.close,
                 onTap: chatModel.hideChatWindowOverlay,
-                isClose: true,
+                isClose: !_isWindowsRemoteChat,
                 boxSize: 32,
               ))
         ],
@@ -155,14 +169,23 @@ class DraggableChatWindow extends StatelessWidget {
 class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
   final GestureDragUpdateCallback onPanUpdate;
   final Widget appBar;
+  final bool opaqueDragArea;
 
-  const CustomAppBar(
-      {Key? key, required this.onPanUpdate, required this.appBar})
+  const CustomAppBar({
+    Key? key,
+    required this.onPanUpdate,
+    required this.appBar,
+    this.opaqueDragArea = false,
+  })
       : super(key: key);
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(onPanUpdate: onPanUpdate, child: appBar);
+    return GestureDetector(
+      behavior: opaqueDragArea ? HitTestBehavior.opaque : null,
+      onPanUpdate: onPanUpdate,
+      child: appBar,
+    );
   }
 
   @override
@@ -596,16 +619,20 @@ class QualityMonitor extends StatelessWidget {
                     children: [
                       _row("Speed", qualityMonitorModel.data.speed ?? '-'),
                       _row("FPS", qualityMonitorModel.data.fps ?? '-'),
-                      // let delay be 0 if fps is 0
                       _row(
                           "Delay",
-                          "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
+                          (qualityMonitorModel.data.delay ?? '').isEmpty
+                              ? '-'
+                              : "${qualityMonitorModel.data.delay}ms",
                           rightColor: Colors.green),
                       _row("Target Bitrate",
                           "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
                       _row(
                           "Codec", qualityMonitorModel.data.codecFormat ?? '-'),
                       _row("Chroma", qualityMonitorModel.data.chroma ?? '-'),
+                      if (isDesktop)
+                        _row(translate("Connection"),
+                            qualityMonitorModel.connectionPath),
                       if (qualityMonitorModel.webrtcTransport != null)
                         _row("Transport",
                             qualityMonitorModel.webrtcTransport!),

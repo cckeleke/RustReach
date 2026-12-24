@@ -1,0 +1,12 @@
+name: stage1_settings_ui
+description: Shared RustDesk settings presentation components.
+publish_to: none
+version: 0.0.1
+
+environment:
+  sdk: ^3.1.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_svg: 2.1.0

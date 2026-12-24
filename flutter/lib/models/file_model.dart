@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_file_name_dialog.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_file_delete_dialog.dart';
 import 'package:flutter_hbb/utils/download_paths.dart';
 import 'package:flutter_hbb/utils/event_loop.dart';
 import 'package:get/get.dart';
@@ -229,13 +231,16 @@ class FileModel {
         (setState, Function(bool? v) close, context) {
       cancel() => close(false);
       submit() => close(true);
+      final desktop = isWindows && !isWeb && !bind.isIncomingOnly() &&
+          !bind.isOutgoingOnly() && !bind.isCustomClient();
       return CustomAlertDialog(
         title: Row(
           children: [
             const Icon(Icons.warning_rounded, color: Colors.red),
-            Text(title).paddingOnly(
-              left: 10,
-            ),
+            if (desktop)
+              Expanded(child: Text(title).paddingOnly(left: 10))
+            else
+              Text(title).paddingOnly(left: 10),
           ],
         ),
         contentBoxConstraints:
@@ -247,7 +252,19 @@ class FileModel {
               Text(translate("This file exists, skip or overwrite this file?"),
                   style: const TextStyle(fontWeight: FontWeight.bold)),
               const SizedBox(height: 5),
-              Text(content),
+              if (desktop)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 7),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.onSurface.withOpacity(.05),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(content, textDirection: TextDirection.ltr),
+                )
+              else
+                Text(content),
               Offstage(
                 offstage: !isIdentical,
                 child: Column(
@@ -278,19 +295,19 @@ class FileModel {
         actions: [
           dialogButton(
             "Cancel",
-            icon: Icon(Icons.close_rounded),
+            icon: desktop ? null : Icon(Icons.close_rounded),
             onPressed: cancel,
             isOutline: true,
           ),
           dialogButton(
             "Skip",
-            icon: Icon(Icons.navigate_next_rounded),
+            icon: desktop ? null : Icon(Icons.navigate_next_rounded),
             onPressed: () => close(null),
             isOutline: true,
           ),
           dialogButton(
-            "OK",
-            icon: Icon(Icons.done_rounded),
+            desktop ? "Overwrite" : "OK",
+            icon: desktop ? null : Icon(Icons.done_rounded),
             onPressed: submit,
           ),
         ],
@@ -920,34 +937,42 @@ class FileController {
         ),
         contentBoxConstraints:
             BoxConstraints(minHeight: 100, minWidth: 400, maxWidth: 400),
-        content: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(content),
-            Text(
-              translate("This is irreversible!"),
-              style: const TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Colors.red,
-              ),
-            ).paddingOnly(top: 20),
-            showCheckbox
-                ? CheckboxListTile(
-                    contentPadding: const EdgeInsets.all(0),
-                    dense: true,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    title: Text(
-                      translate("Do this for all conflicts"),
+        content: isWindows && !isWeb && !bind.isIncomingOnly() &&
+                !bind.isOutgoingOnly() && !bind.isCustomClient()
+            ? Stage1FileDeleteContent(
+                path: content,
+                warningText: translate("This is irreversible!"),
+                applyToAllText: translate("Do this for all conflicts"),
+                applyToAll: showCheckbox && _removeCheckboxRemember,
+                onApplyToAll: (value) => setState(() => _removeCheckboxRemember = value),
+                showApplyToAll: showCheckbox,
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(content),
+                  Text(
+                    translate("This is irreversible!"),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.red,
                     ),
-                    value: _removeCheckboxRemember,
-                    onChanged: (v) {
-                      if (v == null) return;
-                      setState(() => _removeCheckboxRemember = v);
-                    },
-                  )
-                : const SizedBox.shrink()
-          ],
-        ),
+                  ).paddingOnly(top: 20),
+                  showCheckbox
+                      ? CheckboxListTile(
+                          contentPadding: const EdgeInsets.all(0),
+                          dense: true,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          title: Text(translate("Do this for all conflicts")),
+                          value: _removeCheckboxRemember,
+                          onChanged: (v) {
+                            if (v == null) return;
+                            setState(() => _removeCheckboxRemember = v);
+                          },
+                        )
+                      : const SizedBox.shrink()
+                ],
+              ),
         actions: [
           dialogButton(
             "Cancel",
@@ -1036,6 +1061,17 @@ class FileController {
         close();
       }
 
+      if (isWindows && !isWeb && !bind.isIncomingOnly() &&
+          !bind.isOutgoingOnly() && !bind.isCustomClient()) {
+        return stage1FileNameDialog(
+          context: context,
+          originalName: item.name,
+          controller: textEditingController,
+          errorText: errorText,
+          onSubmit: submit,
+          onCancel: close,
+        );
+      }
       return CustomAlertDialog(
         content: Column(
           children: [

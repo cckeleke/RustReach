@@ -7,7 +7,7 @@ import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart' hide isWindows;
 
 class _Binding extends Fake implements RustdeskImpl {
   String hidePasswordLogin = '';
@@ -29,6 +29,15 @@ class _Binding extends Fake implements RustdeskImpl {
 
   @override
   String getLocalFlutterOption({required String k, dynamic hint}) => '';
+
+  @override
+  bool isIncomingOnly({dynamic hint}) => false;
+
+  @override
+  bool isOutgoingOnly({dynamic hint}) => false;
+
+  @override
+  bool isCustomClient({dynamic hint}) => false;
 
   @override
   bool isDisableAb({dynamic hint}) => false;
@@ -113,6 +122,40 @@ void main() {
       await tester.pumpAndSettle();
     });
   }
+
+  testWidgets('narrow Windows login retains separate provider action',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(340, 460));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    binding.hidePasswordLogin = '';
+    await openLogin(tester);
+
+    expect(find.byType(Divider), findsNWidgets(2));
+    expect(find.widgetWithText(ElevatedButton, 'Login'), findsOneWidget);
+    expect(find.text('Continue with Microsoft'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    gFFI.dialogManager.dismissAll();
+    await tester.pumpAndSettle();
+  }, skip: !isWindows);
+
+  testWidgets('narrow Windows logout names the action and can cancel',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(340, 460));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: globalKey,
+      theme: ThemeData.dark(),
+      home: const Scaffold(),
+    ));
+    logOutConfirmDialog();
+    addTearDown(gFFI.dialogManager.dismissAll);
+    await tester.pumpAndSettle();
+    expect(find.text('Logout'), findsNWidgets(2));
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('logout_tip'), findsNothing);
+    expect(tester.takeException(), isNull);
+  }, skip: !isWindows);
 
   testWidgets('OIDC-only login shows loading before an empty provider response',
       (tester) async {

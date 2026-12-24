@@ -11,6 +11,8 @@ import 'package:window_manager/window_manager.dart';
 // import 'package:flutter/services.dart';
 
 import '../../common/shared_state.dart';
+import '../widgets/stage1_title_bar.dart';
+import '../widgets/stage1_workspace.dart';
 
 class DesktopTabPage extends StatefulWidget {
   const DesktopTabPage({Key? key}) : super(key: key);
@@ -18,8 +20,16 @@ class DesktopTabPage extends StatefulWidget {
   @override
   State<DesktopTabPage> createState() => _DesktopTabPageState();
 
+  static final workspaceKey = GlobalKey<Stage1WorkspaceState>();
+
   static void onAddSetting(
       {SettingsTabKey initialPage = SettingsTabKey.general}) {
+    if (DesktopHomePage.useStage1Shell) {
+      if (!bind.isDisableSettings()) {
+        workspaceKey.currentState?.showSettings(initialPage);
+      }
+      return;
+    }
     try {
       DesktopTabController tabController = Get.find<DesktopTabController>();
       tabController.add(TabInfo(
@@ -35,6 +45,37 @@ class DesktopTabPage extends StatefulWidget {
       debugPrintStack(label: '$e');
     }
   }
+}
+
+class MainWindowTitleBar extends StatelessWidget {
+  const MainWindowTitleBar({super.key});
+
+  @override
+  Widget build(BuildContext context) => Obx(() => Stage1TitleBar(
+        translate: translate,
+        windowResizeEdgeSize: windowResizeEdgeSize,
+        maximized: stateGlobal.isMaximized.value,
+        onDrag: () => startDragging(true),
+        onMinimize: () => windowManager.minimize(),
+        onMaximize: () async {
+          final maximized = await toggleMaximize(true);
+          stateGlobal.setMaximized(maximized);
+        },
+        onClose: () => windowManager.close(),
+        onTheme: bind.isDisableSettings() ||
+                isOptionFixed(kCommConfKeyTheme) ||
+                !DesktopSettingPage.tabKeys.contains(SettingsTabKey.general)
+            ? null
+            : () async {
+                if (stateGlobal.videoConnCount.value > 0 && await canBeBlocked()) {
+                  return;
+                }
+                if (!context.mounted) return;
+                final dark = Theme.of(context).brightness == Brightness.dark;
+                await MyTheme.changeDarkMode(
+                    dark ? ThemeMode.light : ThemeMode.dark);
+              },
+      ));
 }
 
 class _DesktopTabPageState extends State<DesktopTabPage> {
@@ -91,12 +132,14 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
 
   @override
   Widget build(BuildContext context) {
+    final embedded = DesktopHomePage.useStage1Shell;
     final tabWidget = Container(
         child: Scaffold(
             backgroundColor: Theme.of(context).colorScheme.background,
             body: DesktopTab(
               controller: tabController,
-              tail: Offstage(
+              mainTitleBar: embedded && !kUseCompatibleUiMode ? const MainWindowTitleBar() : null,
+              tail: embedded ? null : Offstage(
                 offstage: bind.isIncomingOnly() || bind.isDisableSettings(),
                 child: ActionIcon(
                   message: 'Settings',

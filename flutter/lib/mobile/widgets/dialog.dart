@@ -108,9 +108,22 @@ void showServerSettingsWithValue(
       return ret;
     }
 
+    final windows = isWindows && !isWeb;
+    final stacked = windows && (MediaQuery.sizeOf(context).width < 500 ||
+        MediaQuery.textScalerOf(context).scale(14) > 18);
     Widget buildField(
         String label, TextEditingController controller, String errorMsg,
         {String? Function(String?)? validator, bool autofocus = false}) {
+      if (stacked) {
+        return serverSettingsTextFormField(
+          label: label,
+          controller: controller,
+          errorMsg: errorMsg,
+          validator: validator,
+          autofocus: autofocus,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+        );
+      }
       if (isDesktop || isWeb) {
         return Row(
           children: [
@@ -125,7 +138,7 @@ void showServerSettingsWithValue(
                 controller: controller,
                 errorMsg: errorMsg,
                 contentPadding:
-                    EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                    EdgeInsets.symmetric(horizontal: windows ? 12 : 8, vertical: windows ? 14 : 12),
                 showLabelText: false,
                 validator: validator,
                 autofocus: autofocus,
@@ -180,7 +193,7 @@ void showServerSettingsWithValue(
                   ),
                   Padding(
                     padding: EdgeInsetsDirectional.only(
-                      start: isDesktop || isWeb ? labelWidth + labelSpacing : 0,
+                      start: !stacked && (isDesktop || isWeb) ? labelWidth + labelSpacing : 0,
                     ),
                     child: ApiServerWarning(
                       controller: apiCtrl,

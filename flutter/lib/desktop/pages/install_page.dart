@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/desktop/widgets/install_directory_confirmation.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_install_form.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -155,6 +156,13 @@ class _InstallPageBodyState extends State<_InstallPageBody>
 
   @override
   Widget build(BuildContext context) {
+    if (isWindows &&
+        !isWeb &&
+        !bind.isIncomingOnly() &&
+        !bind.isOutgoingOnly() &&
+        !bind.isCustomClient()) {
+      return Scaffold(body: _buildSinglePage());
+    }
     final double em = 13;
     final isDarkTheme = MyTheme.currentThemeMode() == ThemeMode.dark;
     return Scaffold(
@@ -295,6 +303,39 @@ class _InstallPageBodyState extends State<_InstallPageBody>
             ],
           ).paddingSymmetric(horizontal: 4 * em, vertical: 3 * em),
         ));
+  }
+
+  Widget _buildSinglePage() {
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: controller,
+      builder: (context, value, child) => Obx(() {
+        final enabled = btnEnabled.value;
+        Widget option(RxBool state, String label) => CheckboxListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: Text(translate(label)),
+              value: state.value,
+              onChanged: enabled ? (value) => state.value = value! : null,
+            );
+        return Stage1InstallForm(
+          translate: translate,
+          path: value.text,
+          warning: InstallDirectoryWarning(directoryPath: value.text),
+          options: [
+            option(startmenu, 'Create start menu shortcuts'),
+            option(desktopicon, 'Create desktop icon'),
+            option(printer, 'Install {$appName} Printer'),
+          ],
+          busy: showProgress.value,
+          onChoosePath: enabled ? selectInstallPath : null,
+          onLicense: () => launchUrlString('https://rustdesk.com/privacy.html'),
+          onInstall: enabled ? install : null,
+          onCancel: cancelEnabled.value ? () => windowManager.close() : null,
+          onPortable: enabled ? () => bind.installRunWithoutInstall() : null,
+        );
+      }),
+    );
   }
 
   Future<void> install() async {

@@ -7,6 +7,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide TabBarTheme;
 import 'package:flutter_hbb/common.dart';
+import 'package:stage1_settings_ui/stage1_window_ui.dart' show Stage1MainWindow;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/pages/view_camera_page.dart';
@@ -242,6 +243,7 @@ class DesktopTab extends StatefulWidget {
   final bool showMaximize;
   final bool showClose;
   final Widget Function(Widget pageView)? pageViewBuilder;
+  final Widget? mainTitleBar;
   // Right click tab menu
   final TabMenuBuilder? tabMenuBuilder;
   final Widget? tail;
@@ -268,6 +270,7 @@ class DesktopTab extends StatefulWidget {
     this.showMaximize = true,
     this.showClose = true,
     this.pageViewBuilder,
+    this.mainTitleBar,
     this.tabMenuBuilder,
     this.tail,
     this.onWindowCloseButton,
@@ -523,6 +526,16 @@ class _DesktopTabState extends State<DesktopTab>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.mainTitleBar != null) {
+      final page = _buildPageView();
+      return Stage1MainWindow(
+        titleBar: Obx(() => stateGlobal.showTabBar.isTrue &&
+                !(kUseCompatibleUiMode && isHideSingleItem())
+            ? widget.mainTitleBar!
+            : const Offstage()),
+        body: pageViewBuilder != null ? pageViewBuilder!(page) : page,
+      );
+    }
     return Column(children: [
       Obx(() {
         if (stateGlobal.showTabBar.isTrue &&
@@ -889,6 +902,9 @@ Future<bool> toggleMaximize(bool isMainWindow) async {
 }
 
 Future<bool> closeConfirmDialog() async {
+  final desktop = isWindows && !isWeb && !bind.isIncomingOnly() &&
+      !bind.isOutgoingOnly() && !bind.isCustomClient();
+  const stop = Color(0xffd93e53);
   var confirm = true;
   final res = await gFFI.dialogManager.show<bool>((setState, close, context) {
     submit() {
@@ -900,16 +916,22 @@ Future<bool> closeConfirmDialog() async {
 
     return CustomAlertDialog(
       title: Row(children: [
-        const Icon(Icons.warning_amber_sharp,
-            color: Colors.redAccent, size: 28),
+        if (desktop)
+          const Icon(Icons.warning_amber_rounded, color: stop, size: 24)
+        else
+          const Icon(Icons.warning_amber_sharp,
+              color: Colors.redAccent, size: 28),
         const SizedBox(width: 10),
-        Text(translate("Warning")),
+        if (desktop)
+          Expanded(child: Text(translate("Disconnect all devices?")))
+        else
+          Text(translate("Warning")),
       ]),
       content: Column(
           mainAxisAlignment: MainAxisAlignment.start,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(translate("Disconnect all devices?")),
+            if (!desktop) Text(translate("Disconnect all devices?")),
             CheckboxListTile(
               contentPadding: const EdgeInsets.all(0),
               dense: true,
@@ -927,7 +949,13 @@ Future<bool> closeConfirmDialog() async {
       // confirm checkbox
       actions: [
         dialogButton("Cancel", onPressed: close, isOutline: true),
-        dialogButton("OK", onPressed: submit),
+        if (desktop)
+          dialogButton("Disconnect",
+              onPressed: submit,
+              buttonStyle: ElevatedButton.styleFrom(
+                  backgroundColor: stop, foregroundColor: Colors.white))
+        else
+          dialogButton("OK", onPressed: submit),
       ],
       onSubmit: submit,
       onCancel: close,

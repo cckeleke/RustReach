@@ -24,9 +24,17 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 import '../widgets/button.dart';
+import '../widgets/stage1_assistance.dart';
+import '../widgets/stage1_home_style.dart';
+import '../widgets/stage1_home_shell.dart';
+import '../widgets/stage1_workspace.dart';
+import '../../models/peer_tab_model.dart';
 
 class DesktopHomePage extends StatefulWidget {
   const DesktopHomePage({Key? key}) : super(key: key);
+
+  static bool get useStage1Shell => isWindows && !isWeb &&
+      !bind.isIncomingOnly() && !bind.isOutgoingOnly() && !bind.isCustomClient();
 
   @override
   State<DesktopHomePage> createState() => _DesktopHomePageState();
@@ -59,6 +67,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget build(BuildContext context) {
     super.build(context);
     final isIncomingOnly = bind.isIncomingOnly();
+    if (_useStage1Shell) {
+      return _buildBlock(child: _buildStage1Shell(context));
+    }
     return _buildBlock(
         child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -68,6 +79,123 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
       ],
     ));
+  }
+
+  bool get _useStage1Shell => DesktopHomePage.useStage1Shell;
+
+  Future<void> _selectStage1Tab(int index) async {
+    final model = gFFI.peerTabModel;
+    if (isOptionFixed(kOptionPeerTabIndex) ||
+        !model.visibleEnabledOrderedIndexs.contains(index)) return;
+    if (model.currentTab != index) model.setCurrentTabCachedPeers([]);
+    model.setCurrentTab(index);
+    if (index == PeerTabIndex.ab.index) {
+      gFFI.abModel.pullAb(force: null, quiet: false);
+    } else if (index == PeerTabIndex.group.index) {
+      gFFI.groupModel.pull(force: false);
+    }
+    await bind.setLocalFlutterOption(k: kOptionPeerTabIndex, v: index.toString());
+  }
+
+  Widget _buildStage1Shell(BuildContext context) {
+    final zh = translate('Connect') == '连接';
+    Widget identity([VoidCallback? openDevices]) => ChangeNotifierProvider.value(
+        value: gFFI.serverModel,
+        child: Consumer<ServerModel>(builder: (context, server, _) {
+          final showOneTime = server.approveMode != 'click' &&
+              server.verificationMethod != kUsePermanentPassword;
+          final settings = !bind.isDisableSettings();
+          void copy(String value) {
+            Clipboard.setData(ClipboardData(text: value));
+            showToast(translate('Copied'));
+          }
+
+          void copyId() => copy(server.serverId.text);
+          final copyPassword =
+              showOneTime ? () => copy(server.serverPasswd.text) : null;
+          final refresh =
+              showOneTime ? () => bind.mainUpdateTemporaryPassword() : null;
+          final edit = settings &&
+                  DesktopSettingPage.tabKeys.contains(SettingsTabKey.safety)
+              ? () => DesktopSettingPage.switch2page(SettingsTabKey.safety)
+              : null;
+          if (openDevices != null) {
+            return Stage1Assistance(
+              localize: (key) => translate(key),
+              id: server.serverId,
+              password: server.serverPasswd,
+              onCopyId: copyId,
+              onCopyPassword: copyPassword,
+              onRefresh: refresh,
+              onEdit: edit,
+              onSettings: settings && DesktopSettingPage.tabKeys.isNotEmpty
+                  ? DesktopTabPage.onAddSetting
+                  : null,
+              onOpenDevices: openDevices,
+            );
+          }
+          return Stage1LocalIdentity(
+            title: zh ? '这台电脑' : translate('Your Desktop'),
+            generatingLabel: translate('Generating ...'),
+            localLabel: zh ? '本机' : null,
+            idLabel: zh ? '本机 ID' : translate('ID'),
+            passwordLabel: translate('One-time Password'),
+            id: server.serverId,
+            password: server.serverPasswd,
+            copyTooltip: translate('Copy'),
+            refreshTooltip: translate('Refresh Password'),
+            editTooltip: translate('Change Password'),
+            onCopyId: copyId,
+            onCopyPassword: copyPassword,
+            onRefresh: refresh,
+            onEdit: edit,
+          );
+        }));
+
+    return ChangeNotifierProvider.value(
+      value: gFFI.peerTabModel,
+      child: Consumer<PeerTabModel>(builder: (context, model, _) {
+        return Stage1Workspace(
+          key: DesktopTabPage.workspaceKey,
+          selectRecent: () => _selectStage1Tab(PeerTabIndex.recent.index),
+          identity: identity(),
+          assistance: identity,
+          installation: _stage1Installation(zh),
+          footer: [
+            buildPresetPasswordWarning(),
+            Obx(() => buildHelpCards(stateGlobal.updateUrl.value,
+                installationInSidebar: true)),
+          ],
+          content: buildRightPane(context),
+        );
+      }),
+    );
+  }
+
+  Stage1Installation? _stage1Installation(bool zh) {
+    if (bind.isDisableInstallation()) return null;
+    final service = bind.mainIsInstalled();
+    if (service) {
+      if (mainGetBoolOptionSync(kOptionStopService) ||
+          bind.mainIsInstalledDaemon(prompt: false)) return null;
+    } else if (bind.mainGetBuildinOption(key: kOptionHideHelpCards) == 'Y') {
+      return null;
+    }
+    return Stage1Installation(
+      title: service
+          ? (zh ? '安装服务' : translate('Service'))
+          : (zh ? '安装 RustDesk' : translate('Installation')),
+      message: translate(service ? 'install_daemon_tip' : 'install_tip'),
+      actionLabel: translate('Install'),
+      onInstall: () async {
+        await rustDeskWinManager.closeAllSubWindows();
+        if (service) {
+          await start_service(true);
+        } else {
+          bind.mainGotoInstall();
+        }
+      },
+    );
   }
 
   Widget _buildBlock({required Widget child}) {
@@ -180,7 +308,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   buildRightPane(BuildContext context) {
     return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
+      color: _useStage1Shell
+          ? Stage1HomeStyle.canvas(context)
+          : Theme.of(context).scaffoldBackgroundColor,
       child: ConnectionPage(),
     );
   }
@@ -427,8 +557,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     );
   }
 
-  Widget buildHelpCards(String updateUrl) {
-    if (isWindows &&
+  Widget buildHelpCards(String updateUrl, {bool installationInSidebar = false}) {
+    if (!installationInSidebar &&
+        isWindows &&
         !bind.isDisableInstallation() &&
         bind.mainIsInstalled() &&
         !bind.isOutgoingOnly() &&
@@ -471,6 +602,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
     if (isWindows && !bind.isDisableInstallation()) {
       if (!bind.mainIsInstalled()) {
+        if (installationInSidebar) return const SizedBox.shrink();
         return buildInstallCard(
             "", bind.isOutgoingOnly() ? "" : "install_tip", "Install",
             () async {
@@ -618,6 +750,20 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       }
     }
 
+    if (_useStage1Shell) {
+      return Stage1HomeNotice(
+        title: translate(title.isNotEmpty ? title : (btnText.isNotEmpty ? btnText : 'Status')),
+        content: translate(content),
+        onClose: closeButton == true ? closeCard : null,
+        children: [
+          if (btnText.isNotEmpty)
+            OutlinedButton(onPressed: onPressed, child: Text(translate(btnText))),
+          if (help != null)
+            TextButton(onPressed: () async => await launchUrl(Uri.parse(link!)),
+                child: Text(translate(help))),
+        ],
+      );
+    }
     return Stack(
       children: [
         Container(
@@ -905,6 +1051,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 }
 
 void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
+  final stage1 = DesktopHomePage.useStage1Shell && !kUseCompatibleUiMode;
   final p0 = TextEditingController(text: "");
   final p1 = TextEditingController(text: "");
   var errMsg0 = "";
@@ -979,11 +1126,13 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(Icons.key, color: MyTheme.accent),
-          Text(translate("Set Password")).paddingOnly(left: 10),
+          (isWindows && !isWeb && !bind.isIncomingOnly() && !bind.isOutgoingOnly() && !bind.isCustomClient())
+              ? Flexible(child: Text(translate("Set Password")).paddingOnly(left: 10))
+              : Text(translate("Set Password")).paddingOnly(left: 10),
         ],
       ),
       content: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 500),
+        constraints: BoxConstraints(minWidth: stage1 ? 360 : 500),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -997,7 +1146,8 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
                     obscureText: true,
                     decoration: InputDecoration(
                         labelText: translate('Password'),
-                        errorText: errMsg0.isNotEmpty ? errMsg0 : null),
+                        errorText: errMsg0.isNotEmpty ? errMsg0 : null,
+                        errorMaxLines: stage1 ? 4 : null),
                     controller: p0,
                     autofocus: true,
                     onChanged: (value) {
@@ -1027,7 +1177,8 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
                     obscureText: true,
                     decoration: InputDecoration(
                         labelText: translate('Confirmation'),
-                        errorText: errMsg1.isNotEmpty ? errMsg1 : null),
+                        errorText: errMsg1.isNotEmpty ? errMsg1 : null,
+                        errorMaxLines: stage1 ? 4 : null),
                     controller: p1,
                     onChanged: (value) {
                       setState(() {
@@ -1060,6 +1211,17 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
                   spacing: 4,
                   children: rules.map((e) {
                     var checked = e.validate(rxPass.value.trim());
+                    if (stage1) {
+                      final colors = Theme.of(context).colorScheme;
+                      return Chip(
+                        avatar: Icon(checked ? Icons.check : Icons.circle_outlined,
+                            size: 16),
+                        label: Text(e.name),
+                        backgroundColor: checked
+                            ? colors.secondaryContainer
+                            : colors.surfaceContainerHighest,
+                      );
+                    }
                     return Chip(
                         label: Text(
                           e.name,

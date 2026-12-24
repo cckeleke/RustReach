@@ -10,6 +10,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_dialog_style.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_connection_error.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
@@ -27,6 +29,8 @@ import 'package:uuid/uuid.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
+import 'package:stage1_settings_ui/stage1_settings_ui.dart'
+    show ColorThemeExtension, stage1WindowTextTheme;
 
 import '../consts.dart';
 import 'common/widgets/overlay.dart';
@@ -46,6 +50,9 @@ import 'package:flutter_hbb/native/win32.dart'
 import 'package:flutter_hbb/native/common.dart'
     if (dart.library.html) 'package:flutter_hbb/web/common.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
+
+export 'package:stage1_settings_ui/stage1_settings_ui.dart'
+    show ColorThemeExtension;
 
 final globalKey = GlobalKey<NavigatorState>();
 final navigationBarKey = GlobalKey();
@@ -138,112 +145,6 @@ class IconFont {
   static const IconData deviceGroupFill =
       IconData(0xe748, fontFamily: _family4);
   static const IconData more = IconData(0xe609, fontFamily: _family5);
-}
-
-class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
-  const ColorThemeExtension({
-    required this.border,
-    required this.border2,
-    required this.border3,
-    required this.highlight,
-    required this.drag_indicator,
-    required this.shadow,
-    required this.errorBannerBg,
-    required this.me,
-    required this.toastBg,
-    required this.toastText,
-    required this.divider,
-  });
-
-  final Color? border;
-  final Color? border2;
-  final Color? border3;
-  final Color? highlight;
-  final Color? drag_indicator;
-  final Color? shadow;
-  final Color? errorBannerBg;
-  final Color? me;
-  final Color? toastBg;
-  final Color? toastText;
-  final Color? divider;
-
-  static final light = ColorThemeExtension(
-    border: Color(0xFFCCCCCC),
-    border2: Color(0xFFBBBBBB),
-    border3: Colors.black26,
-    highlight: Color(0xFFE5E5E5),
-    drag_indicator: Colors.grey[800],
-    shadow: Colors.black,
-    errorBannerBg: Color(0xFFFDEEEB),
-    me: Colors.green,
-    toastBg: Colors.black.withOpacity(0.6),
-    toastText: Colors.white,
-    divider: Colors.black38,
-  );
-
-  static final dark = ColorThemeExtension(
-    border: Color(0xFF555555),
-    border2: Color(0xFFE5E5E5),
-    border3: Colors.white24,
-    highlight: Color(0xFF3F3F3F),
-    drag_indicator: Colors.grey,
-    shadow: Colors.grey,
-    errorBannerBg: Color(0xFF470F2D),
-    me: Colors.greenAccent,
-    toastBg: Colors.white.withOpacity(0.6),
-    toastText: Colors.black,
-    divider: Colors.white38,
-  );
-
-  @override
-  ThemeExtension<ColorThemeExtension> copyWith({
-    Color? border,
-    Color? border2,
-    Color? border3,
-    Color? highlight,
-    Color? drag_indicator,
-    Color? shadow,
-    Color? errorBannerBg,
-    Color? me,
-    Color? toastBg,
-    Color? toastText,
-    Color? divider,
-  }) {
-    return ColorThemeExtension(
-      border: border ?? this.border,
-      border2: border2 ?? this.border2,
-      border3: border3 ?? this.border3,
-      highlight: highlight ?? this.highlight,
-      drag_indicator: drag_indicator ?? this.drag_indicator,
-      shadow: shadow ?? this.shadow,
-      errorBannerBg: errorBannerBg ?? this.errorBannerBg,
-      me: me ?? this.me,
-      toastBg: toastBg ?? this.toastBg,
-      toastText: toastText ?? this.toastText,
-      divider: divider ?? this.divider,
-    );
-  }
-
-  @override
-  ThemeExtension<ColorThemeExtension> lerp(
-      ThemeExtension<ColorThemeExtension>? other, double t) {
-    if (other is! ColorThemeExtension) {
-      return this;
-    }
-    return ColorThemeExtension(
-      border: Color.lerp(border, other.border, t),
-      border2: Color.lerp(border2, other.border2, t),
-      border3: Color.lerp(border3, other.border3, t),
-      highlight: Color.lerp(highlight, other.highlight, t),
-      drag_indicator: Color.lerp(drag_indicator, other.drag_indicator, t),
-      shadow: Color.lerp(shadow, other.shadow, t),
-      errorBannerBg: Color.lerp(shadow, other.errorBannerBg, t),
-      me: Color.lerp(shadow, other.me, t),
-      toastBg: Color.lerp(shadow, other.toastBg, t),
-      toastText: Color.lerp(shadow, other.toastText, t),
-      divider: Color.lerp(shadow, other.divider, t),
-    );
-  }
 }
 
 class MyTheme {
@@ -401,13 +302,7 @@ class MyTheme {
             ),
           )
         : null,
-    textTheme: const TextTheme(
-        titleLarge: TextStyle(fontSize: 19, color: Colors.black87),
-        titleSmall: TextStyle(fontSize: 14, color: Colors.black87),
-        bodySmall: TextStyle(fontSize: 12, color: Colors.black87, height: 1.25),
-        bodyMedium:
-            TextStyle(fontSize: 14, color: Colors.black87, height: 1.25),
-        labelLarge: TextStyle(fontSize: 16.0, color: MyTheme.accent80)),
+    textTheme: stage1WindowTextTheme(false),
     cardColor: grayBg,
     hintColor: Color(0xFFAAAAAA),
     visualDensity: VisualDensity.adaptivePlatformDensity,
@@ -499,17 +394,7 @@ class MyTheme {
             ),
           )
         : null,
-    textTheme: const TextTheme(
-      titleLarge: TextStyle(fontSize: 19),
-      titleSmall: TextStyle(fontSize: 14),
-      bodySmall: TextStyle(fontSize: 12, height: 1.25),
-      bodyMedium: TextStyle(fontSize: 14, height: 1.25),
-      labelLarge: TextStyle(
-        fontSize: 16.0,
-        fontWeight: FontWeight.bold,
-        color: accent80,
-      ),
-    ),
+    textTheme: stage1WindowTextTheme(true),
     cardColor: Color(0xFF24252B),
     visualDensity: VisualDensity.adaptivePlatformDensity,
     tabBarTheme: const TabBarTheme(
@@ -1091,7 +976,8 @@ class CustomAlertDialog extends StatelessWidget {
     bool tabTapped = false;
     if (isAndroid) gFFI.invokeMethod("enable_soft_keyboard", true);
 
-    return FocusScope(
+    final windows = isWindows && !isWeb;
+    final dialog = FocusScope(
       node: scopeNode,
       autofocus: true,
       onKey: (node, key) {
@@ -1127,8 +1013,10 @@ class CustomAlertDialog extends StatelessWidget {
           contentPadding:
               MyTheme.dialogContentPadding(actions: actions is List),
           actionsPadding: MyTheme.dialogActionsPadding(),
-          buttonPadding: MyTheme.dialogButtonPadding),
+          buttonPadding: windows ? const EdgeInsets.only(left: 10) : MyTheme.dialogButtonPadding,
+          insetPadding: windows ? const EdgeInsets.all(16) : null),
     );
+    return windows ? Stage1DialogStyle(child: dialog) : dialog;
   }
 }
 
@@ -1303,7 +1191,9 @@ void msgBox(SessionID sessionId, String type, String title, String text,
   dialogManager.show(
     (setState, close, context) => CustomAlertDialog(
       title: null,
-      content: SelectionArea(child: msgboxContent(type, title, text)),
+      content: (isWindows && !isWeb && !bind.isIncomingOnly() && !bind.isOutgoingOnly() && !bind.isCustomClient() && type == 'error' && title == 'Connection Error' && reconnect != null && reconnectTimeout != null)
+            ? Stage1ConnectionErrorContent(title: translate(title), message: createDialogContent(translate(text)))
+            : SelectionArea(child: msgboxContent(type, title, text)),
       actions: buttons,
       onSubmit: hasOk ? submit : null,
       onCancel: hasCancel == true ? cancel : null,

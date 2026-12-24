@@ -734,13 +734,28 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
 
   @override
   Widget build(BuildContext context) {
+    final styled = isWindows &&
+        !isWeb &&
+        !kUseCompatibleUiMode &&
+        !bind.isCustomClient() &&
+        !bind.isIncomingOnly() &&
+        !bind.isOutgoingOnly();
     final child = Scaffold(
         backgroundColor: Theme.of(context).cardColor,
         body: DesktopTab(
           controller: tabController,
           onWindowCloseButton: handleWindowCloseButton,
-          tail: _buildAddButton(),
-          selectedBorderColor: MyTheme.accent,
+          tail: styled
+              ? Material(
+                  color: Theme.of(context).colorScheme.primary.withOpacity(.10),
+                  borderRadius: BorderRadius.circular(9),
+                  clipBehavior: Clip.antiAlias,
+                  child: _buildAddButton(),
+                )
+              : _buildAddButton(),
+          selectedBorderColor: styled
+              ? Theme.of(context).colorScheme.primary
+              : MyTheme.accent,
           labelGetter: DesktopTab.tablabelGetter,
           tabMenuBuilder: (key) {
             final parsed = _parseTabKey(key);

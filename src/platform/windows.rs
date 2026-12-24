@@ -100,6 +100,8 @@ use windows_service::{
 use winreg::{enums::*, RegKey};
 
 mod acl;
+#[cfg(feature = "flutter")]
+mod direct_ip_firewall;
 pub(crate) mod installer_files;
 mod installer_handoff;
 mod installer_shell;

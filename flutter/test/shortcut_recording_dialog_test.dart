@@ -49,4 +49,20 @@ void main() {
       'key': 'tab',
     });
   }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+  testWidgets('Cancel closes recorder without returning a binding', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final result = showRecordingDialog(
+      context: tester.element(find.byType(Scaffold)),
+      actionId: kShortcutActionSwitchDisplayNext,
+      actionLabel: 'Switch to next display',
+      existingBindings: const [],
+      actionLabelLookup: (action) => action,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(await result, isNull);
+    expect(find.byType(AlertDialog), findsNothing);
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
 }

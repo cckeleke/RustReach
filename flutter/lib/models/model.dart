@@ -954,7 +954,8 @@ class FfiModel with ChangeNotifier {
       _restartReconnectDelayTimer = null;
       reconnect(dialogManager, sessionId, false);
     } else if (type == 'wait-remote-accept-nook') {
-      showWaitAcceptDialog(sessionId, type, title, text, dialogManager);
+      showWaitAcceptDialog(sessionId, type, title, text, dialogManager,
+          peerId: peerId, connType: parent.target?.connType);
     } else if (type == 'on-uac' || type == 'on-foreground-elevated') {
       showOnBlockDialog(sessionId, type, title, text, dialogManager);
     } else if (type == 'wait-uac') {
@@ -3931,6 +3932,12 @@ class QualityMonitorModel with ChangeNotifier {
     final streamType = ffiModel.cachedPeerData.streamType;
     if (!streamType.startsWith('WebRTC')) return null;
     return ffiModel.direct == false ? '$streamType (TURN)' : streamType;
+  }
+
+  String get connectionPath {
+    final direct = parent.target?.ffiModel.direct;
+    if (direct == null) return '-';
+    return translate(direct ? 'Direct Connection' : 'Relay Connection');
   }
 
   checkShowQualityMonitor(SessionID sessionId) async {

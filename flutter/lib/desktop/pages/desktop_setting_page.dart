@@ -13,7 +13,11 @@ import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/page_body.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
+import 'package:flutter_hbb/desktop/widgets/direct_ip_firewall_button.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_home_style.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_settings_panel.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_settings_style.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
@@ -27,6 +31,43 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
+
+abstract interface class SettingsPluginCapabilities {
+  List<String>? get providerIds;
+}
+
+class SettingsPluginCenter extends StatelessWidget {
+  const SettingsPluginCenter({super.key, this.capabilities});
+  final SettingsPluginCapabilities? capabilities;
+
+  @override
+  Widget build(BuildContext context) {
+    final providers = capabilities?.providerIds;
+    final useChinese = translate('Connect') == '连接';
+    String status(String english, String chinese) =>
+        useChinese ? chinese : english;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.extension_outlined, size: 36,
+              color: Theme.of(context).colorScheme.primary),
+          const SizedBox(height: 12),
+          Text(status('Plugins are not integrated in this version', '插件尚未集成'),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          Text(providers == null || providers.isEmpty
+              ? status('No plugin providers are available. Plugin installation and loading are not supported.',
+                  '没有可用的插件提供方。当前版本不支持安装或加载插件。')
+              : status('Plugin providers are available, but installation and loading are not integrated.',
+                  '插件提供方已就绪，但当前版本尚未集成安装或加载功能。'),
+              textAlign: TextAlign.center),
+        ]),
+      ),
+    );
+  }
+}
 
 const double _kTabWidth = 200;
 const double _kTabHeight = 42;
@@ -58,11 +99,13 @@ enum SettingsTabKey {
   display,
   account,
   printer,
+  plugins,
   about,
 }
 
 class DesktopSettingPage extends StatefulWidget {
   final SettingsTabKey initialTabkey;
+  final bool embedded;
   static final List<SettingsTabKey> tabKeys = [
     if (bind.mainGetBuildinOption(key: kOptionHideGeneralSetting) != 'Y')
       SettingsTabKey.general,
@@ -80,10 +123,16 @@ class DesktopSettingPage extends StatefulWidget {
         !bind.isDisableSettings() &&
         bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
       SettingsTabKey.printer,
+    if (DesktopHomePage.useStage1Shell && !bind.isDisableSettings())
+      SettingsTabKey.plugins,
     SettingsTabKey.about,
   ];
 
-  DesktopSettingPage({Key? key, required this.initialTabkey}) : super(key: key);
+  DesktopSettingPage({
+    Key? key,
+    required this.initialTabkey,
+    this.embedded = false,
+  }) : super(key: key);
 
   @override
   State<DesktopSettingPage> createState() =>
@@ -211,6 +260,11 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           settingTabs
               .add(_TabInfo(tab, 'Printer', Icons.print_outlined, Icons.print));
           break;
+        case SettingsTabKey.plugins:
+          settingTabs.add(_TabInfo(tab,
+              translate('Connect') == '连接' ? '插件' : 'Plugins',
+              Icons.extension_outlined, Icons.extension));
+          break;
         case SettingsTabKey.about:
           settingTabs
               .add(_TabInfo(tab, 'About', Icons.info_outline, Icons.info));
@@ -241,6 +295,9 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           break;
         case SettingsTabKey.printer:
           children.add(const _Printer());
+          break;
+        case SettingsTabKey.plugins:
+          children.add(const SettingsPluginCenter());
           break;
         case SettingsTabKey.about:
           children.add(const _About());
@@ -276,8 +333,36 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    if (widget.embedded && isWindows && !isWeb) {
+      final tabs = _settingTabs();
+      return _buildBlock(children: [
+        Expanded(
+          child: Stage1SettingsPanel(
+            title: translate('Settings'),
+            categories: Obx(() => Stage1SettingsCategories(
+                  labels: [for (final tab in tabs) translate(tab.label)],
+                  selected:
+                      DesktopSettingPage.tabKeys.indexOf(selectedTab.value),
+                  onSelected: (index) {
+                    if (selectedTab.value != tabs[index].key) {
+                      controller.jumpToPage(index);
+                    }
+                    selectedTab.value = tabs[index].key;
+                  },
+                )),
+            body: PageView(
+              controller: controller,
+              physics: const NeverScrollableScrollPhysics(),
+              children: _children(),
+            ),
+          ),
+        ),
+      ]);
+    }
     return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
+      backgroundColor: isWindows && !isWeb
+          ? Stage1HomeStyle.surface(context)
+          : Theme.of(context).colorScheme.background,
       body: _buildBlock(
         children: <Widget>[
           SizedBox(
@@ -292,7 +377,9 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           const VerticalDivider(width: 1),
           Expanded(
             child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
+              color: isWindows && !isWeb
+                  ? Stage1HomeStyle.canvas(context)
+                  : Theme.of(context).scaffoldBackgroundColor,
               child: PageView(
                 controller: controller,
                 physics: NeverScrollableScrollPhysics(),
@@ -369,7 +456,13 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
             }
             selectedTab.value = tab.key;
           },
-          child: Row(children: [
+          child: isWindows && !isWeb
+              ? Stage1SettingsItem(
+                  icon: selected ? tab.selected : tab.unselected,
+                  label: translate(tab.label),
+                  selected: selected,
+                )
+              : Row(children: [
             Container(
               width: 4,
               height: _kTabHeight * 0.7,
@@ -416,8 +509,18 @@ class _GeneralState extends State<_General> {
       controller: scrollController,
       children: [
         if (!isWeb) service(),
-        theme(),
-        _Card(title: 'Language', children: [language()]),
+        if (Stage1SettingsPanel.contains(context))
+          Stage1AppearanceGroup(
+            title: translate(translate('Connect') == '连接' ? '外观与语言' : 'Theme'),
+            themeLabel: translate('Theme'),
+            themeControl: theme(),
+            languageLabel: translate('Language'),
+            languageControl: language(),
+          )
+        else ...[
+          theme(),
+          _Card(title: 'Language', children: [language()]),
+        ],
         if (!isWeb) hwcodec(),
         if (!isWeb) audio(context),
         if (!isWeb) record(context),
@@ -470,10 +573,17 @@ class _GeneralState extends State<_General> {
     final current = MyTheme.getThemeModePreference().toShortString();
     onChanged(String value) async {
       await MyTheme.changeDarkMode(MyTheme.themeModeFromString(value));
-      setState(() {});
+      if (mounted) setState(() {});
     }
 
     final isOptFixed = isOptionFixed(kCommConfKeyTheme);
+    if (Stage1SettingsPanel.contains(context)) {
+      return SizedBox(width: 164, child: Stage1SettingChoice(
+        keys: const ['light', 'dark', 'system'],
+        values: [translate('Light'), translate('Dark'), translate('Follow System')],
+        initialKey: current, enabled: !isOptFixed, onChanged: onChanged,
+      ));
+    }
     return _Card(title: 'Theme', children: [
       _Radio<String>(context,
           value: 'light',
@@ -506,8 +616,7 @@ class _GeneralState extends State<_General> {
         return const Offstage();
       }
 
-      return _Card(title: 'Service', children: [
-        _Button(serviceStop.value ? 'Start' : 'Stop', () {
+      final button = _Button(serviceStop.value ? 'Start' : 'Stop', () {
           () async {
             serviceBtnEnabled.value = false;
             await start_service(serviceStop.value);
@@ -516,7 +625,11 @@ class _GeneralState extends State<_General> {
               serviceBtnEnabled.value = true;
             });
           }();
-        }, enabled: serviceBtnEnabled.value)
+        }, enabled: serviceBtnEnabled.value, embedded: Stage1SettingsPanel.contains(context));
+      return _Card(title: 'Service', children: [
+        if (Stage1SettingsPanel.contains(context))
+          Stage1SettingRow(label: "RustDesk ${translate('Service')}", control: button)
+        else button,
       ]);
     });
   }
@@ -788,7 +901,8 @@ class _GeneralState extends State<_General> {
     }
 
     builder(devices, currentDevice, setDevice) {
-      final child = ComboBox(
+      final embedded = Stage1SettingsPanel.contains(context);
+      final child = _settingChoice(context,
         keys: devices,
         values: devices,
         initialKey: currentDevice,
@@ -796,8 +910,11 @@ class _GeneralState extends State<_General> {
           setDevice(key);
           setState(() {});
         },
-      ).marginOnly(left: _kContentHMargin);
-      return _Card(title: 'Audio Input Device', children: [child]);
+      );
+      return _Card(title: 'Audio Input Device', children: [
+        if (embedded) Stage1SettingRow(label: translate('Connect') == '连接' ? '输入设备' : translate('Audio Input Device'), control: SizedBox(width: 220, child: child))
+        else child.marginOnly(left: _kContentHMargin),
+      ]);
     }
 
     return AudioInput(builder: builder, isCm: false, isVoiceCall: false);
@@ -824,6 +941,32 @@ class _GeneralState extends State<_General> {
       String root_dir = map['root_dir']!;
       bool root_dir_exists = map['root_dir_exists']!;
       bool user_dir_exists = map['user_dir_exists']!;
+      final embedded = Stage1SettingsPanel.contains(context);
+      final directoryFixed = isOptionFixed(kOptionVideoSaveDirectory);
+      final directoryLabel = translate(
+          showRootDir && !bind.isOutgoingOnly() ? 'Outgoing' : 'Directory');
+      Future<void> changeDirectory() async {
+        String? initialDirectory;
+        if (await Directory.fromUri(Uri.directory(user_dir)).exists()) {
+          initialDirectory = user_dir;
+        }
+        final selectedDirectory = await FilePicker.platform
+            .getDirectoryPath(initialDirectory: initialDirectory);
+        if (selectedDirectory != null) {
+          await bind.mainSetLocalOption(
+              key: kOptionVideoSaveDirectory, value: selectedDirectory);
+          if (mounted) setState(() {});
+        }
+      }
+
+      final directoryPath = GestureDetector(
+        onTap: user_dir_exists ? () => launchUrl(Uri.file(user_dir)) : null,
+        child: Text(user_dir,
+            softWrap: true,
+            style: user_dir_exists
+                ? const TextStyle(decoration: TextDecoration.underline)
+                : null),
+      );
       return _Card(title: 'Recording', children: [
         if (!bind.isOutgoingOnly())
           _OptionCheckBox(context, 'Automatically record incoming sessions',
@@ -854,48 +997,31 @@ class _GeneralState extends State<_General> {
             ],
           ).marginOnly(left: _kContentHMargin),
         if (!(showRootDir && bind.isIncomingOnly()))
-          Row(
-            children: [
-              Text(
-                  '${translate((showRootDir && !bind.isOutgoingOnly()) ? "Outgoing" : "Directory")}:'),
-              Expanded(
-                child: GestureDetector(
-                    onTap: user_dir_exists
-                        ? () => launchUrl(Uri.file(user_dir))
-                        : null,
-                    child: Text(
-                      user_dir,
-                      softWrap: true,
-                      style: user_dir_exists
-                          ? const TextStyle(
-                              decoration: TextDecoration.underline)
-                          : null,
-                    )).marginOnly(left: 10),
+          if (embedded)
+            Stage1SettingRow(
+              label: directoryLabel,
+              control: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  directoryPath,
+                  OutlinedButton(
+                    onPressed: directoryFixed ? null : changeDirectory,
+                    child: Text(translate('Change')),
+                  ),
+                ],
               ),
-              ElevatedButton(
-                      onPressed: isOptionFixed(kOptionVideoSaveDirectory)
-                          ? null
-                          : () async {
-                              String? initialDirectory;
-                              if (await Directory.fromUri(
-                                      Uri.directory(user_dir))
-                                  .exists()) {
-                                initialDirectory = user_dir;
-                              }
-                              String? selectedDirectory =
-                                  await FilePicker.platform.getDirectoryPath(
-                                      initialDirectory: initialDirectory);
-                              if (selectedDirectory != null) {
-                                await bind.mainSetLocalOption(
-                                    key: kOptionVideoSaveDirectory,
-                                    value: selectedDirectory);
-                                setState(() {});
-                              }
-                            },
-                      child: Text(translate('Change')))
-                  .marginOnly(left: 5),
-            ],
-          ).marginOnly(left: _kContentHMargin),
+            )
+          else
+            Row(
+              children: [
+                Text('$directoryLabel:'),
+                Expanded(child: directoryPath.marginOnly(left: 10)),
+                ElevatedButton(
+                  onPressed: directoryFixed ? null : changeDirectory,
+                  child: Text(translate('Change')),
+                ).marginOnly(left: 5),
+              ],
+            ).marginOnly(left: _kContentHMargin),
       ]);
     });
   }
@@ -917,7 +1043,7 @@ class _GeneralState extends State<_General> {
         currentKey = defaultOptionLang;
       }
       final isOptFixed = isOptionFixed(kCommConfKeyLang);
-      return ComboBox(
+      final choice = _settingChoice(context,
         keys: keys,
         values: values,
         initialKey: currentKey,
@@ -928,7 +1054,8 @@ class _GeneralState extends State<_General> {
           if (!isWeb) bind.mainChangeLanguage(lang: key);
         },
         enabled: !isOptFixed,
-      ).marginOnly(left: _kContentHMargin);
+      );
+      return Stage1SettingsPanel.contains(context) ? SizedBox(width: 164, child: choice) : choice.marginOnly(left: _kContentHMargin);
     });
   }
 
@@ -1038,7 +1165,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
         controller: scrollController,
         child: Column(
           children: [
-            _lock(locked, 'Unlock Security Settings', () {
+            _lock(context, locked, 'Unlock Security Settings', () {
               locked = false;
               setState(() => {});
             }),
@@ -1237,7 +1364,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
       }
 
       return _Card(title: 'Permissions', children: [
-        ComboBox(
+        _settingChoice(context,
             keys: [
               defaultOptionAccessMode,
               'full',
@@ -1429,7 +1556,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
 
           final isApproveModeFixed = isOptionFixed(kOptionApproveMode);
           return _Card(title: 'Password', children: [
-            ComboBox(
+            _settingChoice(context,
               enabled: !locked && !isApproveModeFixed,
               keys: modeKeys,
               values: modeValues,
@@ -1450,7 +1577,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
             if (usePassword) numericOneTimePassword,
             if (usePassword) radios[1],
             if (usePassword && !isChangePermanentPasswordDisabled())
-              _SubButton('Set permanent password', setPasswordDialog,
+              _SubButton(context, 'Set permanent password', setPasswordDialog,
                   permEnabled && !locked),
             // if (usePassword)
             //   hide_cm(!locked).marginOnly(left: _kContentHSubMargin - 6),
@@ -1570,6 +1697,14 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
 
         return tmpWrapper();
       }(),
+      if (isWindows && !isWeb && !bind.isOutgoingOnly() &&
+          mainGetBoolOptionSync(kOptionDirectServer))
+        DirectIpFirewallButton(
+          enabled: !locked,
+          chinese: translate('Connect') == '连接',
+          readSavedPort: () =>
+              bind.mainGetOptionSync(key: kOptionDirectAccessPort),
+        ).marginOnly(left: _kContentHMargin, right: _kContentHMargin),
     ];
   }
 
@@ -1824,7 +1959,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
   Widget build(BuildContext context) {
     super.build(context);
     return ListView(controller: scrollController, children: [
-      _lock(locked, 'Unlock Network Settings', () {
+      _lock(context, locked, 'Unlock Network Settings', () {
         locked = false;
         setState(() => {});
       }),
@@ -1857,6 +1992,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
       Widget? trailing,
       bool showTooltip = false,
       String tooltipMessage = '',
+      bool fixed = false,
     }) {
       final titleWidget = showTooltip
           ? Row(
@@ -1890,16 +2026,35 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
               style: TextStyle(fontSize: _kContentFontSize),
             );
 
+      final embedded = Stage1SettingsPanel.contains(context);
+      final enabled = !locked && (!embedded || !fixed);
+      final titleStyle = Theme.of(context).textTheme.bodyMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+          color: enabled ? null : Theme.of(context).disabledColor);
       return ListTile(
-        leading: Icon(icon, color: _accentColor),
-        title: titleWidget,
-        enabled: !locked,
+        leading: Icon(icon,
+            color: embedded ? Stage1HomeStyle.accent(context) : _accentColor),
+        title: !embedded
+            ? titleWidget
+            : showTooltip
+                ? Tooltip(
+                    message: translate(tooltipMessage),
+                    child: Row(children: [
+                      Flexible(child: Text(translate(title), style: titleStyle)),
+                      const SizedBox(width: 5),
+                      const Icon(Icons.help_outline, size: 14),
+                    ]),
+                  )
+                : Text(translate(title), style: titleStyle),
+        enabled: enabled,
         onTap: onTap,
         trailing: trailing,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
         ),
-        contentPadding: EdgeInsets.symmetric(horizontal: 16),
+        contentPadding: embedded
+            ? const EdgeInsets.only(left: 16)
+            : const EdgeInsets.symmetric(horizontal: 16),
         minLeadingWidth: 0,
         horizontalTitleGap: 10,
       );
@@ -1912,7 +2067,8 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
           title: title,
           showTooltip: true,
           tooltipMessage: tooltipMessage,
-          trailing: Switch(
+          fixed: isOptionFixed(optionKey),
+          trailing: _settingSwitch(context,
             value: mainGetBoolOptionSync(optionKey),
             onChanged: locked || isOptionFixed(optionKey)
                 ? null
@@ -1925,7 +2081,8 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
 
     final outgoingOnly = bind.isOutgoingOnly();
 
-    final divider = const Divider(height: 1, indent: 16, endIndent: 16);
+    final divider = Divider(height: 1, indent: 16,
+        endIndent: Stage1SettingsPanel.contains(context) ? 0 : 16);
     return _Card(
       title: 'Network',
       children: [
@@ -1974,10 +2131,11 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                             listTile(
                               icon: Icons.lan_outlined,
                               title: 'Disable UDP',
+                              fixed: isOptionFixed(kOptionDisableUdp),
                               showTooltip: true,
                               tooltipMessage:
                                   '${translate('disable-udp-tip')}\n\n${translate('server-oss-not-support-tip')}',
-                              trailing: Switch(
+                              trailing: _settingSwitch(context,
                                 value: bind.mainGetOptionSync(
                                         key: kOptionDisableUdp) ==
                                     'Y',
@@ -2173,7 +2331,7 @@ class _DisplayState extends State<_Display> {
 
   Widget keyboardMode() {
     return _Card(title: 'Keyboard mode', children: [
-      ComboBox(
+      _settingChoice(context,
         keys: [kKeyMapMode, kKeyTranslateMode, kKeyLegacyMode],
         values: [
           translate('Map mode'),
@@ -2284,7 +2442,7 @@ class _DisplayState extends State<_Display> {
     );
   }
 
-  Widget otherRow(String label, String key) {
+  Widget otherRow(BuildContext context, String label, String key) {
     final value = getOtherDefaultSettingOption(key) == 'Y';
     final isOptFixed = isOtherDefaultSettingReadOnly(key);
     onChanged(bool b) async {
@@ -2295,6 +2453,13 @@ class _DisplayState extends State<_Display> {
       setState(() {});
     }
 
+    if (Stage1SettingsPanel.contains(context)) {
+      return Stage1SettingSwitchTile(
+        label: translate(label),
+        value: value,
+        onChanged: isOptFixed ? null : onChanged,
+      );
+    }
     return GestureDetector(
         child: Row(
           children: [
@@ -2312,7 +2477,7 @@ class _DisplayState extends State<_Display> {
 
   Widget other(BuildContext context) {
     final children =
-        otherDefaultSettings().map((e) => otherRow(e.$1, e.$2)).toList();
+        otherDefaultSettings().map((e) => otherRow(context, e.$1, e.$2)).toList();
     return _Card(title: 'Other Default Options', children: children);
   }
 }
@@ -2331,7 +2496,22 @@ class _AccountState extends State<_Account> {
     return ListView(
       controller: scrollController,
       children: [
-        _Card(title: 'Account', children: [accountAction(), useInfo()]),
+        if (Stage1SettingsPanel.contains(context))
+          Obx(() {
+            final loggedIn = gFFI.userModel.userName.value.isNotEmpty;
+            return _Card(title: 'Account', children: [
+              Stage1AccountAction(
+                loggedIn: loggedIn,
+                label: loggedIn
+                    ? '${translate('Logout')} (${gFFI.userModel.accountLabelWithHandle})'
+                    : translate('Login'),
+                onPressed: _onAccountAction,
+              ),
+              if (loggedIn) useInfo(),
+            ]);
+          })
+        else
+          _Card(title: 'Account', children: [accountAction(), useInfo()]),
       ],
     ).marginOnly(bottom: _kListViewBottomMargin);
   }
@@ -2341,11 +2521,15 @@ class _AccountState extends State<_Account> {
         gFFI.userModel.userName.value.isEmpty
             ? 'Login'
             : '${translate('Logout')} (${gFFI.userModel.accountLabelWithHandle})',
-        () => {
-              gFFI.userModel.userName.value.isEmpty
-                  ? loginDialog()
-                  : logOutConfirmDialog()
-            }));
+        _onAccountAction));
+  }
+
+  void _onAccountAction() {
+    if (gFFI.userModel.userName.value.isEmpty) {
+      loginDialog();
+    } else {
+      logOutConfirmDialog();
+    }
   }
 
   Widget useInfo() {
@@ -2396,7 +2580,9 @@ class _AccountState extends State<_Account> {
               );
             }),
           ),
-        )).marginOnly(left: 18, top: 16);
+        )).marginOnly(
+            left: Stage1SettingsPanel.contains(context) ? 16 : 18,
+            top: Stage1SettingsPanel.contains(context) ? 6 : 16);
   }
 
   Widget? _buildUserAvatar() {
@@ -2531,7 +2717,7 @@ class __PrinterState extends State<_Printer> {
         _Button('Install {$appName} Printer', () {
           failedMsg.value = '';
           bind.mainSetCommon(key: 'install-printer', value: '');
-        })
+        }, embedded: Stage1SettingsPanel.contains(context))
       ]).marginOnly(left: _kCardLeftMargin, bottom: 2.0);
     }
 
@@ -2586,7 +2772,7 @@ class __PrinterState extends State<_Printer> {
           label: 'use-the-selected-printer-tip',
           onChanged: onRadioChanged),
       if (printerOptions.printerNames.isNotEmpty)
-        ComboBox(
+        _settingChoice(context,
           initialKey: printerOptions.printerName,
           keys: printerOptions.printerNames,
           values: printerOptions.printerNames,
@@ -2678,7 +2864,10 @@ class _AboutState extends State<_About> {
                     style: linkStyle,
                   ).marginSymmetric(vertical: 4.0)),
               Container(
-                decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
+                decoration: BoxDecoration(
+                    color: Stage1SettingsPanel.contains(context)
+                        ? const Color(0xff444ba8)
+                        : const Color(0xFF2c8cff)),
                 padding:
                     const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
                 child: SelectionArea(
@@ -2716,11 +2905,34 @@ class _AboutState extends State<_About> {
 
 //#region components
 
+Widget _settingSwitch(BuildContext context,
+    {required bool value, required ValueChanged<bool>? onChanged}) {
+  if (Stage1SettingsPanel.contains(context)) {
+    return Stage1SettingSwitch(value: value, onChanged: onChanged);
+  }
+  return Switch(value: value, onChanged: onChanged);
+}
+
+Widget _settingChoice(BuildContext context, {required List<String> keys,
+    required List<String> values, required String initialKey,
+    required ValueChanged<String> onChanged, bool enabled = true}) {
+  if (Stage1SettingsPanel.contains(context)) {
+    return Stage1SettingChoice(keys: keys, values: values, initialKey: initialKey,
+        onChanged: onChanged, enabled: enabled);
+  }
+  return ComboBox(keys: keys, values: values, initialKey: initialKey,
+      onChanged: onChanged, enabled: enabled);
+}
+
 // ignore: non_constant_identifier_names
 Widget _Card(
     {required String title,
     required List<Widget> children,
     List<Widget>? title_suffix}) {
+  if (isWindows && !isWeb) {
+    return Stage1SettingsCard(
+        title: translate(title), children: children, titleSuffix: title_suffix);
+  }
   return Row(
     children: [
       Flexible(
@@ -2799,6 +3011,13 @@ Widget _OptionCheckBox(
     enabled = false;
   }
 
+  if (Stage1SettingsPanel.contains(context) && checkedIcon == null) {
+    return Obx(() => Stage1SettingSwitchTile(
+        label: translate(label),
+        leading: trailing,
+        value: ref.value,
+        onChanged: enabled && !isOptFixed ? onChanged : null));
+  }
   return GestureDetector(
     child: Obx(
       () => Row(
@@ -3045,7 +3264,7 @@ class _WaylandCardState extends State<WaylandCard> {
 
 // ignore: non_constant_identifier_names
 Widget _Button(String label, Function() onPressed,
-    {bool enabled = true, String? tip, ButtonStyle? style}) {
+    {bool enabled = true, String? tip, ButtonStyle? style, bool embedded = false}) {
   var button = ElevatedButton(
     onPressed: enabled ? onPressed : null,
     child: Text(
@@ -3059,13 +3278,21 @@ Widget _Button(String label, Function() onPressed,
   } else {
     child = Tooltip(message: translate(tip), child: button);
   }
+  if (embedded) {
+    return Align(widthFactor: 1, alignment: AlignmentDirectional.centerStart, child: child)
+        .marginOnly(left: _kContentHMargin);
+  }
   return Row(children: [
     child,
   ]).marginOnly(left: _kContentHMargin);
 }
 
 // ignore: non_constant_identifier_names
-Widget _SubButton(String label, Function() onPressed, [bool enabled = true]) {
+Widget _SubButton(BuildContext context, String label, Function() onPressed,
+    [bool enabled = true]) {
+  if (Stage1SettingsPanel.contains(context)) {
+    return _Button(label, onPressed, enabled: enabled, embedded: true);
+  }
   return Row(
     children: [
       ElevatedButton(
@@ -3081,6 +3308,18 @@ Widget _SubButton(String label, Function() onPressed, [bool enabled = true]) {
 // ignore: non_constant_identifier_names
 Widget _SubLabeledWidget(BuildContext context, String label, Widget child,
     {bool enabled = true}) {
+  if (Stage1SettingsPanel.contains(context)) {
+    return Wrap(
+      spacing: 10,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text('${translate(label)}:',
+            style: TextStyle(color: disabledTextColor(context, enabled))),
+        SingleChildScrollView(scrollDirection: Axis.horizontal, child: child),
+      ],
+    ).marginOnly(left: _kContentHMargin);
+  }
   return Row(
     children: [
       Text(
@@ -3096,21 +3335,25 @@ Widget _SubLabeledWidget(BuildContext context, String label, Widget child,
 }
 
 Widget _lock(
+  BuildContext context,
   bool locked,
   String label,
   Function() onUnlock,
 ) {
+  final embedded = Stage1SettingsPanel.contains(context);
   return Offstage(
       offstage: !locked,
       child: Row(
         children: [
           Flexible(
             child: SizedBox(
-              width: _kCardFixedWidth,
+              width: embedded ? double.infinity : _kCardFixedWidth,
               child: Card(
+                margin: embedded ? EdgeInsets.zero : null,
+                elevation: embedded ? 0 : null,
                 child: ElevatedButton(
                   child: SizedBox(
-                      height: 25,
+                      height: embedded ? null : 25,
                       child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
@@ -3118,8 +3361,13 @@ Widget _lock(
                               Icons.security_sharp,
                               size: 20,
                             ),
-                            Text(translate(label)).marginOnly(left: 5),
-                          ]).marginSymmetric(vertical: 2)),
+                            if (embedded)
+                              Flexible(
+                                child: Text(translate(label)).marginOnly(left: 5),
+                              )
+                            else
+                              Text(translate(label)).marginOnly(left: 5),
+                          ]).marginSymmetric(vertical: embedded ? 8 : 2)),
                   onPressed: () async {
                     final unlockPin = bind.mainGetUnlockPin();
                     if (unlockPin.isEmpty || isUnlockPinDisabled()) {
@@ -3132,7 +3380,7 @@ Widget _lock(
                     }
                   },
                 ).marginSymmetric(horizontal: 2, vertical: 4),
-              ).marginOnly(left: _kCardLeftMargin),
+              ).marginOnly(left: embedded ? 0 : _kCardLeftMargin),
             ).marginOnly(top: 10),
           ),
         ],
@@ -3304,12 +3552,27 @@ void changeSocks5Proxy() async {
   const String optionProxyUrl = "proxy-url";
   final isOptFixed = isOptionFixed(optionProxyUrl);
 
+  final adaptive = isWindows &&
+      !isWeb &&
+      desktopType == DesktopType.main &&
+      !bind.isCustomClient() &&
+      !bind.isIncomingOnly() &&
+      !bind.isOutgoingOnly();
+  final fieldLabels = adaptive || isMobile;
   var isInProgress = false;
-  gFFI.dialogManager.show((setState, close, context) {
-    submit() async {
+  var dismissed = false;
+  await gFFI.dialogManager.show((setState, close, context) {
+    void dismiss() {
+      dismissed = true;
+      close();
+    }
+
+    Future<void> submit() async {
+      if (isOptFixed || (adaptive && (isInProgress || dismissed))) return;
       setState(() {
         proxyMsg = '';
         isInProgress = true;
+        if (adaptive) obscure.value = true;
       });
       cancel() {
         setState(() {
@@ -3328,6 +3591,7 @@ void changeSocks5Proxy() async {
         }
         proxyMsg = translate(await bind.mainTestIfValidServer(
             server: domainPort, testWithProxy: false));
+        if (adaptive && dismissed) return;
         if (proxyMsg.isEmpty) {
           // ignore
         } else {
@@ -3337,120 +3601,133 @@ void changeSocks5Proxy() async {
       }
       await bind.mainSetSocks(
           proxy: proxy, username: username, password: password);
-      close();
+      if (!adaptive || !dismissed) dismiss();
     }
+
+    final fieldsEnabled = !isOptFixed && !(adaptive && isInProgress);
+    final fields = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            if (!fieldLabels)
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 140),
+                child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Row(
+                      children: [
+                        Text(
+                          translate('Server'),
+                        ).marginOnly(right: 4),
+                        Tooltip(
+                          waitDuration: Duration(milliseconds: 0),
+                          message: translate("default_proxy_tip"),
+                          child: Icon(
+                            Icons.help_outline_outlined,
+                            size: 16,
+                            color: Theme.of(context)
+                                .textTheme
+                                .titleLarge
+                                ?.color
+                                ?.withOpacity(0.5),
+                          ),
+                        ),
+                      ],
+                    )).marginOnly(right: 10),
+              ),
+            Expanded(
+              child: TextField(
+                decoration: InputDecoration(
+                  errorText: !adaptive && proxyMsg.isNotEmpty ? proxyMsg : null,
+                  error: adaptive && proxyMsg.isNotEmpty
+                      ? Semantics(liveRegion: true, child: Text(proxyMsg))
+                      : null,
+                  labelText: fieldLabels ? translate('Server') : null,
+                  helperText:
+                      fieldLabels ? translate("default_proxy_tip") : null,
+                  helperMaxLines: fieldLabels ? 3 : null,
+                ),
+                controller: proxyController,
+                autofocus: !adaptive || !isOptFixed,
+                enabled: fieldsEnabled,
+              ).workaroundFreezeLinuxMint(),
+            ),
+          ],
+        ).marginOnly(bottom: 8),
+        Row(
+          children: [
+            if (!fieldLabels)
+              ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 140),
+                  child: Text(
+                    '${translate("Username")}:',
+                    textAlign: TextAlign.right,
+                  ).marginOnly(right: 10)),
+            Expanded(
+              child: TextField(
+                controller: userController,
+                decoration: InputDecoration(
+                  labelText: fieldLabels ? translate('Username') : null,
+                ),
+                enabled: fieldsEnabled,
+              ).workaroundFreezeLinuxMint(),
+            ),
+          ],
+        ).marginOnly(bottom: 8),
+        Row(
+          children: [
+            if (!fieldLabels)
+              ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 140),
+                  child: Text(
+                    '${translate("Password")}:',
+                    textAlign: TextAlign.right,
+                  ).marginOnly(right: 10)),
+            Expanded(
+              child: Obx(() => TextField(
+                    obscureText: obscure.value,
+                    decoration: InputDecoration(
+                        labelText: fieldLabels ? translate('Password') : null,
+                        suffixIcon: IconButton(
+                            onPressed: adaptive && !fieldsEnabled
+                                ? null
+                                : () => obscure.value = !obscure.value,
+                            icon: Icon(obscure.value
+                                ? Icons.visibility_off
+                                : Icons.visibility))),
+                    controller: pwdController,
+                    enabled: fieldsEnabled,
+                    maxLength: bind.mainMaxEncryptLen(),
+                  ).workaroundFreezeLinuxMint()),
+            ),
+          ],
+        ),
+        // NOT use Offstage to wrap LinearProgressIndicator
+        if (isInProgress)
+          const LinearProgressIndicator().marginOnly(top: 8),
+      ],
+    );
 
     return CustomAlertDialog(
       title: Text(translate('Socks5/Http(s) Proxy')),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 500),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                if (!isMobile)
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(minWidth: 140),
-                    child: Align(
-                        alignment: Alignment.centerRight,
-                        child: Row(
-                          children: [
-                            Text(
-                              translate('Server'),
-                            ).marginOnly(right: 4),
-                            Tooltip(
-                              waitDuration: Duration(milliseconds: 0),
-                              message: translate("default_proxy_tip"),
-                              child: Icon(
-                                Icons.help_outline_outlined,
-                                size: 16,
-                                color: Theme.of(context)
-                                    .textTheme
-                                    .titleLarge
-                                    ?.color
-                                    ?.withOpacity(0.5),
-                              ),
-                            ),
-                          ],
-                        )).marginOnly(right: 10),
-                  ),
-                Expanded(
-                  child: TextField(
-                    decoration: InputDecoration(
-                      errorText: proxyMsg.isNotEmpty ? proxyMsg : null,
-                      labelText: isMobile ? translate('Server') : null,
-                      helperText:
-                          isMobile ? translate("default_proxy_tip") : null,
-                      helperMaxLines: isMobile ? 3 : null,
-                    ),
-                    controller: proxyController,
-                    autofocus: true,
-                    enabled: !isOptFixed,
-                  ).workaroundFreezeLinuxMint(),
-                ),
-              ],
-            ).marginOnly(bottom: 8),
-            Row(
-              children: [
-                if (!isMobile)
-                  ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 140),
-                      child: Text(
-                        '${translate("Username")}:',
-                        textAlign: TextAlign.right,
-                      ).marginOnly(right: 10)),
-                Expanded(
-                  child: TextField(
-                    controller: userController,
-                    decoration: InputDecoration(
-                      labelText: isMobile ? translate('Username') : null,
-                    ),
-                    enabled: !isOptFixed,
-                  ).workaroundFreezeLinuxMint(),
-                ),
-              ],
-            ).marginOnly(bottom: 8),
-            Row(
-              children: [
-                if (!isMobile)
-                  ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 140),
-                      child: Text(
-                        '${translate("Password")}:',
-                        textAlign: TextAlign.right,
-                      ).marginOnly(right: 10)),
-                Expanded(
-                  child: Obx(() => TextField(
-                        obscureText: obscure.value,
-                        decoration: InputDecoration(
-                            labelText: isMobile ? translate('Password') : null,
-                            suffixIcon: IconButton(
-                                onPressed: () => obscure.value = !obscure.value,
-                                icon: Icon(obscure.value
-                                    ? Icons.visibility_off
-                                    : Icons.visibility))),
-                        controller: pwdController,
-                        enabled: !isOptFixed,
-                        maxLength: bind.mainMaxEncryptLen(),
-                      ).workaroundFreezeLinuxMint()),
-                ),
-              ],
+      // The shared alert scrolls title/content, keeping the actions reachable.
+      content: adaptive
+          ? SizedBox(width: 500, child: fields)
+          : ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 500),
+              child: fields,
             ),
-            // NOT use Offstage to wrap LinearProgressIndicator
-            if (isInProgress)
-              const LinearProgressIndicator().marginOnly(top: 8),
-          ],
-        ),
-      ),
       actions: [
-        dialogButton('Cancel', onPressed: close, isOutline: true),
-        if (!isOptFixed) dialogButton('OK', onPressed: submit),
+        dialogButton('Cancel', onPressed: dismiss, isOutline: true),
+        if (!isOptFixed)
+          dialogButton('OK', onPressed: fieldsEnabled ? submit : null),
       ],
-      onSubmit: submit,
-      onCancel: close,
+      onSubmit: fieldsEnabled ? submit : null,
+      onCancel: dismiss,
     );
   });
+  dismissed = true;
 }
 
 //#endregion
