@@ -78,15 +78,19 @@ class Stage1FloatingToolbar extends StatefulWidget {
   const Stage1FloatingToolbar({
     super.key,
     required this.collapsed,
+    required this.fullscreen,
     required this.onToggle,
+    required this.onToggleFullscreen,
     required this.onDraggingChanged,
-    required this.buildBar,
+    required this.bar,
   });
 
   final bool collapsed;
+  final bool fullscreen;
   final VoidCallback onToggle;
+  final VoidCallback onToggleFullscreen;
   final ValueChanged<bool> onDraggingChanged;
-  final Widget Function(Widget grip) buildBar;
+  final Widget bar;
 
   @override
   State<Stage1FloatingToolbar> createState() => _Stage1FloatingToolbarState();
@@ -95,27 +99,45 @@ class Stage1FloatingToolbar extends StatefulWidget {
 class _Stage1FloatingToolbarState extends State<Stage1FloatingToolbar> {
   final _viewport = GlobalKey();
   final _group = GlobalKey();
-  Offset? _position;
+  // X follows the center of the control strip as the toolbar changes width.
+  Offset? _anchor;
   Offset? _dragOrigin;
 
+  RenderBox get _viewportBox =>
+      _viewport.currentContext!.findRenderObject()! as RenderBox;
+  RenderBox get _groupBox =>
+      _group.currentContext!.findRenderObject()! as RenderBox;
+
+  Offset get _groupAnchor =>
+      _groupBox.localToGlobal(Offset(_groupBox.size.width / 2, 0),
+          ancestor: _viewportBox);
+
+  @override
+  void didUpdateWidget(covariant Stage1FloatingToolbar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.collapsed && !oldWidget.collapsed) {
+      _anchor = Offset(_groupAnchor.dx, 0);
+    }
+  }
+
   void _dragStart(DragStartDetails details) {
-    final viewport = _viewport.currentContext!.findRenderObject()! as RenderBox;
-    final group = _group.currentContext!.findRenderObject()! as RenderBox;
-    _dragOrigin = viewport.globalToLocal(details.globalPosition) -
-        group.localToGlobal(Offset.zero, ancestor: viewport);
+    _dragOrigin = _viewportBox.globalToLocal(details.globalPosition) -
+        _groupAnchor;
     widget.onDraggingChanged(true);
   }
 
   void _dragUpdate(DragUpdateDetails details) {
     final origin = _dragOrigin;
     if (origin == null) return;
-    final viewport = _viewport.currentContext!.findRenderObject()! as RenderBox;
-    final group = _group.currentContext!.findRenderObject()! as RenderBox;
-    setState(() {
-      _position = _FloatingToolbarLayout.clampPosition(
-          viewport.globalToLocal(details.globalPosition) - origin,
-          viewport.size, group.size);
-    });
+    final pointer = _viewportBox.globalToLocal(details.globalPosition);
+    final requestedAnchor = pointer - origin;
+    final halfWidth = _groupBox.size.width / 2;
+    final position = _FloatingToolbarLayout.clampPosition(
+      requestedAnchor - Offset(halfWidth, 0),
+      _viewportBox.size,
+      _groupBox.size,
+    );
+    setState(() => _anchor = position + Offset(halfWidth, 0));
   }
 
   void _dragEnd() {
@@ -124,44 +146,85 @@ class _Stage1FloatingToolbarState extends State<Stage1FloatingToolbar> {
     widget.onDraggingChanged(false);
   }
 
+  Widget _control(BuildContext context, IconData icon, String tooltip,
+          VoidCallback onPressed) =>
+      Tooltip(
+        message: translate(tooltip),
+        child: SizedBox.square(
+          dimension: 24,
+          child: TextButton(
+            onPressed: onPressed,
+            style: Stage1ToolbarStyle.button(context).copyWith(
+              alignment: Alignment.center,
+            ),
+            child: Icon(icon, size: 18),
+          ),
+        ),
+      );
+
+  Widget _controls(BuildContext context) => Material(
+        color: Stage1HomeStyle.surface(context),
+        elevation: 2,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(5),
+          side: BorderSide(color: Stage1ToolbarStyle.line(context)),
+        ),
+        child: IconTheme(
+          data: IconThemeData(color: Theme.of(context).colorScheme.onSurfaceVariant),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              MouseRegion(
+                cursor: SystemMouseCursors.move,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onPanStart: _dragStart,
+                  onPanUpdate: _dragUpdate,
+                  onPanEnd: (_) => _dragEnd(),
+                  onPanCancel: _dragEnd,
+                  child: const SizedBox(
+                    key: ValueKey('session-toolbar-drag-grip'),
+                    width: 24,
+                    height: 24,
+                    child: Icon(Icons.drag_handle, size: 16),
+                  ),
+                ),
+              ),
+              _control(
+                context,
+                widget.fullscreen
+                    ? Icons.fullscreen_exit_rounded
+                    : Icons.fullscreen_rounded,
+                widget.fullscreen ? 'Exit Fullscreen' : 'Fullscreen',
+                widget.onToggleFullscreen,
+              ),
+              _control(
+                context,
+                widget.collapsed ? Icons.expand_more : Icons.expand_less,
+                widget.collapsed ? 'Show Toolbar' : 'Hide Toolbar',
+                widget.onToggle,
+              ),
+            ],
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) => Padding(
         padding: const EdgeInsets.all(14),
         child: CustomSingleChildLayout(
           key: _viewport,
-          delegate: _FloatingToolbarLayout(_position),
+          delegate: _FloatingToolbarLayout(_anchor),
           child: Column(
             key: _group,
             mainAxisSize: MainAxisSize.min,
             children: [
               Visibility(
                 visible: !widget.collapsed,
-                // Keep the arrow at the same coordinates while the bar is hidden.
-                maintainSize: true,
-                maintainAnimation: true,
                 maintainState: true,
-                child: widget.buildBar(MouseRegion(
-                  cursor: SystemMouseCursors.move,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onPanStart: _dragStart,
-                    onPanUpdate: _dragUpdate,
-                    onPanEnd: (_) => _dragEnd(),
-                    onPanCancel: _dragEnd,
-                    child: const SizedBox(
-                      key: ValueKey('session-toolbar-drag-grip'),
-                      width: 32,
-                      height: 32,
-                      child: Icon(Icons.apps, size: 18),
-                    ),
-                  ),
-                )),
+                child: widget.bar,
               ),
-              Stage1SessionExpandButton(
-                icon: widget.collapsed ? Icons.expand_more : Icons.expand_less,
-                tooltip: widget.collapsed ? 'Show Toolbar' : 'Hide Toolbar',
-                onPressed: widget.onToggle,
-              ),
+              _controls(context),
             ],
           ),
         ),
@@ -169,9 +232,9 @@ class _Stage1FloatingToolbarState extends State<Stage1FloatingToolbar> {
 }
 
 class _FloatingToolbarLayout extends SingleChildLayoutDelegate {
-  const _FloatingToolbarLayout(this.position);
+  const _FloatingToolbarLayout(this.anchor);
 
-  final Offset? position;
+  final Offset? anchor;
 
   static Offset clampPosition(Offset position, Size viewport, Size child) =>
       Offset(
@@ -184,12 +247,15 @@ class _FloatingToolbarLayout extends SingleChildLayoutDelegate {
       constraints.loosen();
 
   @override
-  Offset getPositionForChild(Size size, Size childSize) => clampPosition(
-      position ?? Offset((size.width - childSize.width) / 2, 0), size, childSize);
+  Offset getPositionForChild(Size size, Size childSize) {
+    final target = anchor ?? Offset(size.width / 2, 0);
+    return clampPosition(
+        target - Offset(childSize.width / 2, 0), size, childSize);
+  }
 
   @override
   bool shouldRelayout(_FloatingToolbarLayout oldDelegate) =>
-      position != oldDelegate.position;
+      anchor != oldDelegate.anchor;
 }
 
 class Stage1ViewScale extends StatelessWidget {
@@ -381,9 +447,11 @@ class Stage1SessionQualityMonitor extends StatefulWidget {
     super.key,
     required this.model,
     required this.onHide,
+    this.movable = false,
   });
 
   final QualityMonitorModel model;
+  final bool movable;
   final VoidCallback onHide;
 
   @override
@@ -489,7 +557,8 @@ class _Stage1SessionQualityMonitorState
     );
   }
 
-  Widget _summary(QualityMonitorModel model, bool zh) {
+  Widget _summary(QualityMonitorModel model, bool zh,
+      GestureDragUpdateCallback? onMove) {
     final data = model.data;
     final path = model.connectionPath;
     final direct = model.parent.target?.ffiModel.direct;
@@ -525,13 +594,47 @@ class _Stage1SessionQualityMonitorState
             ),
           ),
         )),
-        IconButton(
-          tooltip: translate('Close'),
-          onPressed: widget.onHide,
-          constraints: const BoxConstraints.tightFor(width: 30, height: 32),
-          padding: EdgeInsets.zero,
-          icon: const Icon(Icons.close, size: 15, color: _muted),
+        Tooltip(
+          message: translate('Close'),
+          child: TextButton(
+            onPressed: widget.onHide,
+            style: ButtonStyle(
+              fixedSize: const MaterialStatePropertyAll(Size(28, 28)),
+              minimumSize: const MaterialStatePropertyAll(Size.zero),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              padding: const MaterialStatePropertyAll(EdgeInsets.zero),
+              splashFactory: NoSplash.splashFactory,
+              shape: const MaterialStatePropertyAll(
+                RoundedRectangleBorder(
+                  borderRadius: BorderRadius.all(Radius.circular(6)),
+                ),
+              ),
+              overlayColor: MaterialStateProperty.resolveWith((states) {
+                if (states.contains(MaterialState.pressed)) {
+                  return const Color(0x335359e9);
+                }
+                if (states.contains(MaterialState.hovered) ||
+                    states.contains(MaterialState.focused)) {
+                  return const Color(0x269ea6ff);
+                }
+                return Colors.transparent;
+              }),
+            ),
+            child: const Icon(Icons.close, size: 15, color: _muted),
+          ),
         ),
+        if (onMove != null)
+          MouseRegion(
+            cursor: SystemMouseCursors.move,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanUpdate: onMove,
+              child: const SizedBox.square(
+                dimension: 30,
+                child: Icon(Icons.open_with, size: 16, color: _muted),
+              ),
+            ),
+          ),
       ]),
     );
   }
@@ -544,8 +647,9 @@ class _Stage1SessionQualityMonitorState
           if (!model.show) return const SizedBox.shrink();
           final zh = translate('Connect') == '连接';
           final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
-          return SizedBox(
-            width: ((zh ? 230 : 294) * scale).clamp(230.0, 360.0),
+          Widget panel(GestureDragUpdateCallback? onMove) => SizedBox(
+            width: ((zh ? 230 : 294) * scale).clamp(230.0, 360.0) +
+                (widget.movable ? 30 : 0),
             child: Listener(
               behavior: HitTestBehavior.opaque,
               child: Column(
@@ -555,11 +659,60 @@ class _Stage1SessionQualityMonitorState
                     Flexible(child: _details(model, zh)),
                     const SizedBox(height: 7),
                   ],
-                  _summary(model, zh),
+                  _summary(model, zh, onMove),
                 ],
               ),
             ),
           );
+
+          if (!widget.movable) return panel(null);
+          return LayoutBuilder(builder: (context, constraints) {
+            final viewport = constraints.biggest;
+            return CustomSingleChildLayout(
+              delegate: _QualityMonitorPosition(_offset),
+              child: Builder(builder: (panelContext) {
+                return panel((details) {
+                  final size = panelContext.size;
+                  if (size == null) return;
+                  setState(() {
+                    _offset = _QualityMonitorPosition.clampOffset(
+                        viewport, size,
+                        _QualityMonitorPosition.clampOffset(
+                                viewport, size, _offset) +
+                            details.delta);
+                  });
+                });
+              }),
+            );
+          });
         },
       );
+
+  Offset _offset = Offset.zero;
+}
+
+class _QualityMonitorPosition extends SingleChildLayoutDelegate {
+  const _QualityMonitorPosition(this.offset);
+
+  final Offset offset;
+
+  static Offset clampOffset(Size viewport, Size child, Offset offset) {
+    final bounds = Offset(
+        viewport.width - child.width, viewport.height - child.height);
+    return Offset(offset.dx.clamp(0.0, bounds.dx),
+        offset.dy.clamp(-bounds.dy, 0.0));
+  }
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      constraints.loosen();
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) =>
+      Offset(0, size.height - childSize.height) +
+      clampOffset(size, childSize, offset);
+
+  @override
+  bool shouldRelayout(_QualityMonitorPosition oldDelegate) =>
+      offset != oldDelegate.offset;
 }

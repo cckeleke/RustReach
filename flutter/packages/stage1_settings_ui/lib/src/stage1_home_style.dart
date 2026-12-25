@@ -27,13 +27,22 @@ class Stage1HomeStyle {
             color: Theme.of(context).dividerColor.withOpacity(0.12)),
       );
 
-  static ButtonStyle primaryButton(BuildContext context) =>
-      ElevatedButton.styleFrom(
-        elevation: 0,
-        padding: const EdgeInsets.symmetric(horizontal: 22),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        animationDuration: MediaQuery.of(context).disableAnimations
-            ? Duration.zero
-            : interaction,
-      );
+  static ButtonStyle primaryButton(BuildContext context) {
+    final theme = Theme.of(context);
+    final onSurface = theme.colorScheme.onSurface;
+    return ElevatedButton.styleFrom(
+      backgroundColor: accent(context),
+      foregroundColor: theme.brightness == Brightness.dark
+          ? const Color(0xff181c34)
+          : Colors.white,
+      disabledBackgroundColor: onSurface.withOpacity(.12),
+      disabledForegroundColor: onSurface.withOpacity(.38),
+      elevation: 0,
+      padding: const EdgeInsets.symmetric(horizontal: 22),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      animationDuration: MediaQuery.of(context).disableAnimations
+          ? Duration.zero
+          : interaction,
+    );
+  }
 }

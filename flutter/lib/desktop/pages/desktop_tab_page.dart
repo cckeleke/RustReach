@@ -53,6 +53,7 @@ class MainWindowTitleBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Obx(() => Stage1TitleBar(
         translate: translate,
+        brandName: 'RustReach',
         windowResizeEdgeSize: windowResizeEdgeSize,
         maximized: stateGlobal.isMaximized.value,
         onDrag: () => startDragging(true),

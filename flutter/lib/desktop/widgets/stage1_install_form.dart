@@ -15,13 +15,14 @@ class Stage1InstallForm extends StatelessWidget {
     required this.onInstall,
     required this.onCancel,
     required this.onPortable,
+    this.updating = false,
   });
 
   final String Function(String) translate;
   final String path;
   final Widget warning;
   final List<Widget> options;
-  final bool busy;
+  final bool busy, updating;
   final VoidCallback? onChoosePath, onInstall, onCancel;
   final VoidCallback onLicense;
   // A null callback keeps the action visible but disabled.
@@ -30,6 +31,7 @@ class Stage1InstallForm extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final heading = '${translate(updating ? 'Update' : 'Install')} RustReach';
     return ColoredBox(
       color: Stage1HomeStyle.canvas(context),
       child: Stage1DialogStyle(
@@ -41,7 +43,7 @@ class Stage1InstallForm extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(translate('Installation'),
+                  Text(heading,
                       style: theme.textTheme.headlineMedium),
                   const SizedBox(height: 12),
                   Text(translate('Installation Path'),
@@ -87,7 +89,9 @@ class Stage1InstallForm extends StatelessWidget {
                           child: Text(translate('Run without install'))),
                       ElevatedButton(
                           onPressed: onInstall,
-                          child: Text(translate('Accept and Install'))),
+                          child: Text(updating
+                              ? heading
+                              : translate('Accept and Install'))),
                     ],
                   ),
                 ],

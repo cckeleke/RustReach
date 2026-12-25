@@ -12,11 +12,12 @@ enum Stage1ToolbarGlyph {
   clip('M8 5H5v16h14V5h-3M9 3h6v4H9zM9 12h6m-6 4h5'),
   key('M2 5h20v14H2zM6 9h.2m3.8 0h.2m4 0h.2m3.8 0h.2M6 12h.2m3.8 0h.2m4 0h.2m3.8 0h.2M9 15h6'),
   speaker('M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8m3-11q7 7 0 14'),
+  speakerMuted('M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6'),
   graph('M2 13h5l3-9 4 16 3-7h5'),
   more('M5 12h.2m6.7 0h.2m6.7 0h.2'),
   expand('M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6'),
   down('m6 9 6 6 6-6'),
-  power('M12 2v9m-5-6a9 9 0 1 0 10 0');
+  leaveSession('M11 4H4v16h7M8 12h12m-4-4 4 4-4 4');
 
   const Stage1ToolbarGlyph(this.path);
   final String path;
@@ -116,6 +117,7 @@ class Stage1ToolbarStyle {
       minimumSize: const MaterialStatePropertyAll(Size.zero),
       padding: const MaterialStatePropertyAll(EdgeInsets.zero),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      splashFactory: NoSplash.splashFactory,
       foregroundColor: foreground,
       iconColor: foreground,
       backgroundColor: MaterialStateProperty.resolveWith((states) {
@@ -123,20 +125,22 @@ class Stage1ToolbarStyle {
         final highlight = states.contains(MaterialState.hovered) ||
             states.contains(MaterialState.focused);
         // Monitor diagrams contain white screens and embedded display numbers.
-        if (monitor)
-          return active || highlight
-              ? const Color(0xff5359e9)
-              : const Color(0xff626d83);
+        if (monitor) {
+          return active ? const Color(0xff5359e9) : const Color(0xff626d83);
+        }
         if (danger) return red.withOpacity(highlight ? .19 : .09);
-        if (active || states.contains(MaterialState.focused)) return wash;
-        if (highlight)
-          return dark ? const Color(0x18a5b4ef) : const Color(0x178395c1);
+        if (active) return wash;
+        if (highlight) return accent.withOpacity(.10);
         return Colors.transparent;
       }),
       overlayColor: MaterialStateProperty.resolveWith((states) =>
           states.contains(MaterialState.pressed)
               ? (danger ? red : accent).withOpacity(.18)
               : Colors.transparent),
+      side: MaterialStateProperty.resolveWith((states) =>
+          states.contains(MaterialState.focused)
+              ? BorderSide(color: accent.withOpacity(.60))
+              : BorderSide.none),
       shape: const MaterialStatePropertyAll(_shape),
       animationDuration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
@@ -192,6 +196,8 @@ class Stage1ToolbarButton extends StatefulWidget {
 
 class _Stage1ToolbarButtonState extends State<Stage1ToolbarButton> {
   bool _open = false;
+  final _tooltipKey = GlobalKey<TooltipState>();
+  bool _showingFocusTooltip = false;
 
   void _setOpen(bool open) {
     // MenuAnchor may close during layout after resizing or scrolling.
@@ -216,29 +222,42 @@ class _Stage1ToolbarButtonState extends State<Stage1ToolbarButton> {
     final label = widget.label;
     final width = label != null ? null : widget.width ?? 34.0;
     final glyph = widget.glyph;
-    final icon = glyph != null ? Padding(
-      padding: EdgeInsets.symmetric(horizontal: label == null ? 0 : 9),
-      child: Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: [
-        RotatedBox(quarterTurns: widget.quarterTurns, child: Builder(builder: glyph.icon)),
-        if (label != null) ...[const SizedBox(width: 6), Text(label, maxLines: 1)],
-      ]),
-    ) : SizedBox(
-      width: width,
-      height: 32,
-      child: Center(
-          child: widget.monitor ??
-              Builder(
-                  builder: (context) => SvgPicture.asset(
-                        widget.asset!,
-                        colorFilter: ColorFilter.mode(
-                            IconTheme.of(context).color!, BlendMode.srcIn),
-                        width: 32,
-                        height: 32,
-                      ))),
-    );
+    final content = glyph != null
+        ? Padding(
+            padding: EdgeInsets.symmetric(horizontal: label == null ? 0 : 9),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                RotatedBox(
+                  quarterTurns: widget.quarterTurns,
+                  child: Builder(builder: glyph.icon),
+                ),
+                if (label != null) ...[
+                  const SizedBox(width: 6),
+                  Text(label, maxLines: 1),
+                ],
+              ],
+            ),
+          )
+        : widget.monitor ??
+            Builder(
+              builder: (context) => SvgPicture.asset(
+                widget.asset!,
+                colorFilter: ColorFilter.mode(
+                    IconTheme.of(context).color!, BlendMode.srcIn),
+                width: 32,
+                height: 32,
+              ),
+            );
+    // MenuItemButton and SubmenuButton reserve a start-aligned label slot.
+    // Give it the full button width so icon-only controls stay centered.
+    final icon = label == null
+        ? SizedBox(width: width, height: 32, child: Center(child: content))
+        : content;
     final button = Padding(
       padding: widget.margin ?? const EdgeInsets.all(1.5),
       child: Tooltip(
+          key: _tooltipKey,
           message: widget.tooltip,
           child: SizedBox(
             width: width,
@@ -275,6 +294,23 @@ class _Stage1ToolbarButtonState extends State<Stage1ToolbarButton> {
                   ),
           )),
     );
+    if (widget.glyph == Stage1ToolbarGlyph.leaveSession) {
+      return Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        includeSemantics: false,
+        onFocusChange: (focused) {
+          if (focused) {
+            _showingFocusTooltip =
+                _tooltipKey.currentState?.ensureTooltipVisible() ?? false;
+          } else if (_showingFocusTooltip) {
+            _showingFocusTooltip = false;
+            Tooltip.dismissAllToolTips();
+          }
+        },
+        child: button,
+      );
+    }
     // Top-level submenus need a MenuBar to avoid opening on hover alone.
     if (widget.menuChildren == null && Stage1SessionToolbar.contains(context)) {
       return button;

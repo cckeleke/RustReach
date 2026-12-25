@@ -100,7 +100,9 @@ class _DesktopServerPageState extends State<DesktopServerPage>
               client.hasPendingVoiceCall && client.usesIncomingVoiceCallCard);
           final content = ConnectionManager();
           final body = Scaffold(
-            backgroundColor: Theme.of(context).colorScheme.background,
+            backgroundColor: serverModel.clients.any(_useVisitPanel)
+                ? Stage1HomeStyle.canvas(context)
+                : Theme.of(context).colorScheme.background,
             body: isWindows && !isWeb
                 ? Stack(
                     fit: StackFit.expand,
@@ -243,7 +245,9 @@ class ConnectionManagerState extends State<ConnectionManager>
               showClose: true,
               onWindowCloseButton: handleWindowCloseButton,
               controller: serverModel.tabController,
-              selectedBorderColor: MyTheme.accent,
+              selectedBorderColor: serverModel.clients.any(_useVisitPanel)
+                  ? Stage1HomeStyle.accent(context)
+                  : MyTheme.accent,
               maxLabelWidth: 100,
               tail: null, //buildScrollJumper(),
               tabBuilder: (key, icon, label, themeConf) {
@@ -644,7 +648,10 @@ class _CmHeaderState extends State<_CmHeader>
                       ? 'assets/file_transfer.svg'
                       : 'assets/chat2.svg',
                   colorFilter:
-                      visit ? ColorFilter.mode(ink, BlendMode.srcIn) : null),
+                      visit
+                          ? ColorFilter.mode(
+                              Stage1HomeStyle.accent(context), BlendMode.srcIn)
+                          : null),
               splashRadius: kDesktopIconButtonSplashRadius,
             ),
           )

@@ -14,6 +14,7 @@ class Stage1TitleBar extends StatelessWidget {
     required this.onMinimize,
     required this.onClose,
     required this.onTheme,
+    this.brandName = 'RustDesk',
   });
 
   final String Function(String) translate;
@@ -24,6 +25,7 @@ class Stage1TitleBar extends StatelessWidget {
   final VoidCallback onMinimize;
   final VoidCallback onClose;
   final VoidCallback? onTheme;
+  final String brandName;
 
   @override
   Widget build(BuildContext context) {
@@ -59,14 +61,14 @@ class Stage1TitleBar extends StatelessWidget {
                       '<path fill="white" d="m4 12 6-6v4h4V6l6 6-6 6v-4h-4v4z"/></svg>',
                       width: 26,
                       height: 26,
-                      semanticsLabel: compact ? 'RustDesk' : null,
+                      semanticsLabel: compact ? brandName : null,
                     ),
                     if (!compact) ...[
                       SizedBox(width: gap),
                       Flexible(
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
-                          child: Text('RustDesk',
+                          child: Text(brandName,
                               maxLines: 1,
                               style: TextStyle(
                                   color: ink,

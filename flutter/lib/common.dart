@@ -3849,12 +3849,12 @@ Widget buildPresetPasswordWarningMobile() {
   }
 }
 
-Widget buildPresetPasswordWarning() {
+Widget buildPresetPasswordWarning({Widget? loading}) {
   return FutureBuilder<bool>(
     future: bind.isPresetPassword(),
     builder: (BuildContext context, AsyncSnapshot<bool> snapshot) {
       if (snapshot.connectionState == ConnectionState.waiting) {
-        return CircularProgressIndicator(); // Show a loading spinner while waiting for the Future to complete
+        return loading ?? CircularProgressIndicator();
       } else if (snapshot.hasError) {
         return Text(
             'Error: ${snapshot.error}'); // Show an error message if the Future completed with an error

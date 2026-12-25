@@ -116,8 +116,17 @@ void main() {
       expect(Stage1HomeStyle.panel(tokenContext).color, surface);
       expect(Stage1HomeStyle.panel(tokenContext).borderRadius,
           BorderRadius.circular(Stage1HomeStyle.radius));
-      expect(Stage1HomeStyle.primaryButton(tokenContext).animationDuration,
-          Duration.zero);
+      final primary = Stage1HomeStyle.primaryButton(tokenContext);
+      final dark = brightness == Brightness.dark;
+      expect(primary.animationDuration, Duration.zero);
+      expect(primary.backgroundColor!.resolve({}),
+          dark ? const Color(0xff9ea6ff) : const Color(0xff5359e9));
+      expect(primary.foregroundColor!.resolve({}),
+          dark ? const Color(0xff181c34) : Colors.white);
+      expect(primary.backgroundColor!.resolve({WidgetState.disabled}),
+          isNot(primary.backgroundColor!.resolve({})));
+      expect(primary.foregroundColor!.resolve({WidgetState.disabled}),
+          isNot(primary.foregroundColor!.resolve({})));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     }, variant: TargetPlatformVariant.only(TargetPlatform.windows));

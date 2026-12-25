@@ -91,6 +91,8 @@ fn install_android_deps() {
 }
 
 fn main() {
+    #[cfg(windows)]
+    println!("cargo:rerun-if-env-changed=RUSTREACH_WINDOWS_BUILD_ID");
     hbb_common::gen_version();
     install_android_deps();
     #[cfg(all(windows, feature = "inline"))]

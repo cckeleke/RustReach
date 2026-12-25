@@ -15,7 +15,7 @@ class Stage1MainWindow extends StatelessWidget {
 
 enum Stage1Section { devices, recent, files }
 
-enum Stage1Panel { assistance, installation, settings }
+enum Stage1Panel { assistance, installation, update, settings }
 
 class Stage1WindowBody extends StatelessWidget {
   const Stage1WindowBody(
@@ -32,6 +32,7 @@ class Stage1WindowBody extends StatelessWidget {
       this.canOpenRecent = true,
       this.footer = const [],
       this.installation,
+      this.update,
       this.settings});
   final String Function(String) translate;
   final Stage1Section section;
@@ -43,7 +44,7 @@ class Stage1WindowBody extends StatelessWidget {
   final VoidCallback openDevices;
   final bool canOpenRecent;
   final List<Widget> footer;
-  final Stage1Installation? installation;
+  final Stage1Installation? installation, update;
   final Widget? settings;
   @override
   Widget build(BuildContext context) {
@@ -78,6 +79,12 @@ class Stage1WindowBody extends StatelessWidget {
               label: installation!.title,
               selected: panel == Stage1Panel.installation,
               onTap: () => show(Stage1Panel.installation)),
+        if (update != null)
+          Stage1HomeNav(
+              icon: Icons.system_update_alt_rounded,
+              label: update!.title,
+              selected: panel == Stage1Panel.update,
+              onTap: () => show(Stage1Panel.update)),
         if (settings != null)
           Stage1HomeNav(
               icon: Icons.settings_outlined,
@@ -94,6 +101,7 @@ class Stage1WindowBody extends StatelessWidget {
         ),
         if (panel == Stage1Panel.assistance) assistance(openDevices),
         if (panel == Stage1Panel.installation) installation!,
+        if (panel == Stage1Panel.update) update!,
         if (panel == Stage1Panel.settings) settings!,
       ]),
     );

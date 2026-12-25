@@ -8,6 +8,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import 'stage1_home_style.dart';
 import 'stage1_nav_icon.dart';
+import 'stage1_toolbar_style.dart';
 
 class TransferStyle {
   static bool dark(BuildContext c) => Theme.of(c).brightness == Brightness.dark;
@@ -32,9 +33,13 @@ class TransferStyle {
       stage1NavIcon(Icons.desktop_windows_rounded, ink(c));
   static Widget tool(BuildContext c, IconData icon, {bool enabled = true}) =>
       SizedBox.square(
-          dimension: 28,
-          child: Icon(icon,
-              size: 18, color: sub(c).withOpacity(enabled ? 1 : .45)));
+        dimension: 28,
+        child: Center(
+          child: enabled
+              ? stage1NavIcon(icon, sub(c), size: 18)
+              : Icon(icon, size: 18, color: sub(c).withOpacity(.45)),
+        ),
+      );
 }
 
 class Stage1FileRow extends StatelessWidget {
@@ -364,13 +369,16 @@ class _JobRow extends StatelessWidget {
         fontWeight: FontWeight.w600,
         fontSize: 14);
     Widget button(String tooltip, IconData icon, VoidCallback onPressed) =>
-        IconButton(
-            tooltip: tooltip,
+        Tooltip(
+          message: tooltip,
+          child: TextButton(
             onPressed: onPressed,
-            color: TransferStyle.sub(context),
-            icon: Icon(icon, size: 19),
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints.tightFor(width: 34, height: 32));
+            style: Stage1ToolbarStyle.button(context).copyWith(
+              fixedSize: const MaterialStatePropertyAll(Size(34, 32)),
+            ),
+            child: TransferStyle.tool(context, icon),
+          ),
+        );
     return Padding(
         padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 18),
         child: Column(children: [

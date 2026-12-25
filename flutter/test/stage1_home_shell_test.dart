@@ -314,6 +314,32 @@ void main() {
     expect(installed, 1);
   });
 
+  testWidgets('compact setup uses installation styling and an explicit action',
+      (tester) async {
+    var opened = 0;
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData.dark(),
+        home: Scaffold(
+            body: SizedBox(
+                width: 208,
+                child: Stage1Installation(
+                  compact: true,
+                  title: 'Older installation detected',
+                  message: 'Confirm the existing folder to update manually.',
+                  actionLabel: 'Open setup',
+                  onInstall: () => opened++,
+                )))));
+    expect(find.text('Confirm the existing folder to update manually.'),
+        findsOneWidget);
+    expect(find.byIcon(Icons.install_desktop_rounded), findsOneWidget);
+    expect(opened, 0);
+    expect(tester.widgetList(find.byWidgetPredicate(
+        (widget) => widget is ElevatedButton)), hasLength(1));
+    await tester.tap(find.text('Open setup'));
+    expect(opened, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
       'compact update notice keeps detail and original actions reachable',
       (tester) async {

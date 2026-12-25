@@ -783,22 +783,27 @@ class _FileManagerViewState extends State<FileManagerView> {
                         Future.delayed(
                             Duration.zero, () => _locationNode.requestFocus());
                       },
-                      child: SvgPicture.asset(
-                        "assets/search.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
+                      child: widget.stage1
+                          ? TransferStyle.tool(context, Icons.search_rounded)
+                          : SvgPicture.asset(
+                              "assets/search.svg",
+                              colorFilter: svgColor(
+                                  Theme.of(context).tabBarTheme.labelColor),
+                            ),
                       color: Theme.of(context).cardColor,
                       hoverColor: Theme.of(context).hoverColor,
                     );
                   case LocationStatus.pathLocation:
                     return MenuButton(
                       onPressed: null,
-                      child: SvgPicture.asset(
-                        "assets/close.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
+                      child: widget.stage1
+                          ? TransferStyle.tool(context, Icons.close_rounded,
+                              enabled: false)
+                          : SvgPicture.asset(
+                              "assets/close.svg",
+                              colorFilter: svgColor(
+                                  Theme.of(context).tabBarTheme.labelColor),
+                            ),
                       color: Theme.of(context).disabledColor,
                       hoverColor: Theme.of(context).hoverColor,
                     );
@@ -809,11 +814,13 @@ class _FileManagerViewState extends State<FileManagerView> {
                         onSearchText("", isLocal);
                         _locationStatus.value = LocationStatus.bread;
                       },
-                      child: SvgPicture.asset(
-                        "assets/close.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
+                      child: widget.stage1
+                          ? TransferStyle.tool(context, Icons.close_rounded)
+                          : SvgPicture.asset(
+                              "assets/close.svg",
+                              colorFilter: svgColor(
+                                  Theme.of(context).tabBarTheme.labelColor),
+                            ),
                       color: Theme.of(context).cardColor,
                       hoverColor: Theme.of(context).hoverColor,
                     );
@@ -827,11 +834,13 @@ class _FileManagerViewState extends State<FileManagerView> {
                 onPressed: () {
                   controller.refresh();
                 },
-                child: SvgPicture.asset(
-                  "assets/refresh.svg",
-                  colorFilter:
-                      svgColor(Theme.of(context).tabBarTheme.labelColor),
-                ),
+                child: widget.stage1
+                    ? TransferStyle.tool(context, Icons.refresh_rounded)
+                    : SvgPicture.asset(
+                        "assets/refresh.svg",
+                        colorFilter: svgColor(
+                            Theme.of(context).tabBarTheme.labelColor),
+                      ),
                 color: Theme.of(context).cardColor,
                 hoverColor: Theme.of(context).hoverColor,
               ),
@@ -853,11 +862,13 @@ class _FileManagerViewState extends State<FileManagerView> {
                       onPressed: () {
                         controller.goToHomeDirectory();
                       },
-                      child: SvgPicture.asset(
-                        "assets/home.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
+                      child: widget.stage1
+                          ? TransferStyle.tool(context, Icons.home_rounded)
+                          : SvgPicture.asset(
+                              "assets/home.svg",
+                              colorFilter:
+                                  svgColor(Theme.of(context).tabBarTheme.labelColor),
+                            ),
                       color: Theme.of(context).cardColor,
                       hoverColor: Theme.of(context).hoverColor,
                     ),
@@ -948,11 +959,14 @@ class _FileManagerViewState extends State<FileManagerView> {
                           );
                         });
                       },
-                      child: SvgPicture.asset(
-                        "assets/folder_new.svg",
-                        colorFilter:
-                            svgColor(Theme.of(context).tabBarTheme.labelColor),
-                      ),
+                      child: widget.stage1
+                          ? TransferStyle.tool(
+                              context, Icons.create_new_folder_rounded)
+                          : SvgPicture.asset(
+                              "assets/folder_new.svg",
+                              colorFilter:
+                                  svgColor(Theme.of(context).tabBarTheme.labelColor),
+                            ),
                       color: Theme.of(context).cardColor,
                       hoverColor: Theme.of(context).hoverColor,
                     ),
@@ -965,11 +979,16 @@ class _FileManagerViewState extends State<FileManagerView> {
                                   selectedItems.clear();
                                 }
                               : null,
-                          child: SvgPicture.asset(
-                            "assets/trash.svg",
-                            colorFilter: svgColor(
-                                Theme.of(context).tabBarTheme.labelColor),
-                          ),
+                          child: widget.stage1
+                              ? TransferStyle.tool(
+                                  context, Icons.delete_outline_rounded,
+                                  enabled:
+                                      SelectedItems.valid(selectedItems.items))
+                              : SvgPicture.asset(
+                                  "assets/trash.svg",
+                                  colorFilter: svgColor(
+                                      Theme.of(context).tabBarTheme.labelColor),
+                                ),
                           color: Theme.of(context).cardColor,
                           hoverColor: Theme.of(context).hoverColor,
                         )),
@@ -1174,10 +1193,12 @@ class _FileManagerViewState extends State<FileManagerView> {
               .toList(),
           elevation: 8,
         ),
-        child: SvgPicture.asset(
-          "assets/dots.svg",
-          colorFilter: svgColor(Theme.of(context).tabBarTheme.labelColor),
-        ),
+        child: widget.stage1
+            ? TransferStyle.tool(context, Icons.more_horiz_rounded)
+            : SvgPicture.asset(
+                "assets/dots.svg",
+                colorFilter: svgColor(Theme.of(context).tabBarTheme.labelColor),
+              ),
         color: Theme.of(context).cardColor,
         hoverColor: Theme.of(context).hoverColor,
       ),
@@ -1902,12 +1923,17 @@ class _FileManagerViewState extends State<FileManagerView> {
     final path = controller.directory.value.path;
     final breadCrumbList = List<BreadCrumbItem>.empty(growable: true);
     final isWindows = controller.options.value.isWindows;
+    final crumbStyle = widget.stage1
+        ? TextButton.styleFrom(
+            minimumSize: Size.zero,
+            foregroundColor: Stage1HomeStyle.accent(context),
+          )
+        : const ButtonStyle(minimumSize: MaterialStatePropertyAll(Size.zero));
     if (isWindows && path == '/') {
       breadCrumbList.add(BreadCrumbItem(
           content: TextButton(
                   child: buildWindowsThisPC(context),
-                  style: ButtonStyle(
-                      minimumSize: MaterialStateProperty.all(Size(0, 0))),
+                  style: crumbStyle,
                   onPressed: () => onPressed(['/']))
               .marginSymmetric(horizontal: 4)));
     } else {
@@ -1917,11 +1943,7 @@ class _FileManagerViewState extends State<FileManagerView> {
               (e) => BreadCrumbItem(
                 content: TextButton(
                   child: Text(e.value),
-                  style: ButtonStyle(
-                    minimumSize: MaterialStateProperty.all(
-                      Size(0, 0),
-                    ),
-                  ),
+                  style: crumbStyle,
                   onPressed: () => onPressed(
                     list.sublist(0, e.key + 1),
                   ),
@@ -1952,12 +1974,17 @@ class _FileManagerViewState extends State<FileManagerView> {
       ..selection = TextSelection.collapsed(offset: text.length);
     return Row(
       children: [
-        SvgPicture.asset(
+        if (widget.stage1)
           _locationStatus.value == LocationStatus.pathLocation
-              ? "assets/folder.svg"
-              : "assets/search.svg",
-          colorFilter: svgColor(Theme.of(context).tabBarTheme.labelColor),
-        ),
+              ? TransferStyle.folder(context)
+              : TransferStyle.tool(context, Icons.search_rounded)
+        else
+          SvgPicture.asset(
+            _locationStatus.value == LocationStatus.pathLocation
+                ? "assets/folder.svg"
+                : "assets/search.svg",
+            colorFilter: svgColor(Theme.of(context).tabBarTheme.labelColor),
+          ),
         Expanded(
           child: TextField(
             focusNode: _locationNode,

@@ -1,6 +1,7 @@
 import 'dart:ui' show PointerDeviceKind, SemanticsFlag;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/stage1_session_ui.dart';
@@ -8,6 +9,7 @@ import 'package:flutter_hbb/desktop/widgets/stage1_toolbar_style.dart';
 import 'package:flutter_hbb/generated_bridge.dart' hide Display;
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
 
@@ -56,54 +58,83 @@ void main() {
     await model.checkShowQualityMonitor(_sessionId);
   });
 
-  testWidgets('floating toolbar keeps the same arrow and drags inland',
+  testWidgets('floating toolbar keeps drag and fullscreen when collapsed',
       (tester) async {
     var collapsed = false;
+    var fullscreen = false;
     final dragStates = <bool>[];
     await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: Center(child: SizedBox(
-        width: 380,
-        height: 300,
-        child: StatefulBuilder(builder: (context, setState) {
-          return Stage1FloatingToolbar(
-            collapsed: collapsed,
-            onToggle: () => setState(() => collapsed = !collapsed),
-            onDraggingChanged: dragStates.add,
-            buildBar: (grip) => Stage1SessionToolbar(
-              axis: Axis.horizontal,
-              actions: const [SizedBox(width: 460, height: 32)],
-              disconnect: const Text('Disconnect'),
-              trailing: grip,
-            ),
-          );
-        }),
-      ))),
+      home: Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 380,
+            height: 300,
+            child: StatefulBuilder(builder: (context, setState) {
+              return Stage1FloatingToolbar(
+                collapsed: collapsed,
+                fullscreen: fullscreen,
+                onToggle: () => setState(() => collapsed = !collapsed),
+                onToggleFullscreen: () =>
+                    setState(() => fullscreen = !fullscreen),
+                onDraggingChanged: dragStates.add,
+                bar: const Stage1SessionToolbar(
+                  axis: Axis.horizontal,
+                  actions: [SizedBox(width: 460, height: 32)],
+                  disconnect: Text('Disconnect'),
+                ),
+              );
+            }),
+          ),
+        ),
+      ),
     ));
-    final arrow = find.byType(Stage1SessionExpandButton);
     final bar = find.byType(Stage1SessionToolbar);
     final grip = find.byKey(const ValueKey('session-toolbar-drag-grip'));
+    final fullscreenButton = find.byIcon(Icons.fullscreen_rounded);
+    final exitFullscreen = find.byIcon(Icons.fullscreen_exit_rounded);
+    final collapse = find.byIcon(Icons.expand_less);
+    final expand = find.byIcon(Icons.expand_more);
     final viewport = tester.getRect(find.byType(Stage1FloatingToolbar));
     expect(tester.getTopLeft(bar).dy, viewport.top + 14);
-    expect(tester.getCenter(grip).dx,
-        greaterThan(tester.getCenter(find.text('Disconnect')).dx));
-    expect(tester.getCenter(arrow).dy, greaterThan(tester.getBottomLeft(bar).dy));
-    final originalArrow = tester.getCenter(arrow);
-    final originalTop = tester.getTopLeft(bar).dy;
-    await tester.drag(grip, const Offset(-50, 105));
+    expect(tester.getCenter(grip).dy, greaterThan(tester.getBottomLeft(bar).dy));
+    expect(tester.getCenter(grip).dx, lessThan(tester.getCenter(fullscreenButton).dx));
+    expect(tester.getCenter(fullscreenButton).dx, lessThan(tester.getCenter(collapse).dx));
+
+    await tester.tap(fullscreenButton);
     await tester.pumpAndSettle();
-    final movedArrow = tester.getCenter(arrow);
-    expect(tester.getTopLeft(bar).dy, greaterThan(originalTop + 50));
-    expect(tester.getBottomLeft(arrow).dy, lessThan(viewport.bottom - 14));
-    expect(dragStates, [true, false]);
-    expect(movedArrow.dy, greaterThan(originalArrow.dy));
-    await tester.tap(arrow);
+    expect(exitFullscreen.hitTestable(), findsOneWidget);
+    expect(tester.getCenter(exitFullscreen),
+        tester.getCenter(find.byTooltip('Exit Fullscreen')));
+    final fullscreenStyle = tester.widget<TextButton>(find.ancestor(
+        of: exitFullscreen, matching: find.byType(TextButton))).style!;
+    expect(fullscreenStyle.splashFactory, NoSplash.splashFactory);
+    expect(fullscreenStyle.backgroundColor!.resolve({}), Colors.transparent);
+    expect(fullscreenButton, findsNothing);
+    await tester.drag(grip, const Offset(0, 105));
     await tester.pumpAndSettle();
-    expect(grip.hitTestable(), findsNothing);
-    expect(tester.getCenter(arrow), movedArrow);
-    await tester.tap(arrow);
+    expect(tester.getTopLeft(bar).dy, greaterThan(viewport.top + 60));
+
+    await tester.tap(collapse);
     await tester.pumpAndSettle();
+    expect(bar, findsNothing);
     expect(grip.hitTestable(), findsOneWidget);
-    expect(tester.getCenter(arrow), movedArrow);
+    expect(tester.getTopLeft(grip).dy, viewport.top + 14);
+    expect(expand.hitTestable(), findsOneWidget);
+    await tester.tap(exitFullscreen);
+    await tester.pumpAndSettle();
+    expect(fullscreenButton.hitTestable(), findsOneWidget);
+
+    final beforeDrag = tester.getCenter(grip);
+    await tester.drag(grip, const Offset(55, 62));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(grip).dx, greaterThan(beforeDrag.dx + 20));
+    expect(tester.getCenter(grip).dy, greaterThan(beforeDrag.dy + 20));
+    expect(dragStates, [true, false, true, false]);
+    await tester.tap(expand);
+    await tester.pumpAndSettle();
+    expect(bar.hitTestable(), findsOneWidget);
+    expect(collapse.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   Future<void> pumpMonitor(WidgetTester tester,
@@ -375,7 +406,7 @@ void main() {
                   ],
                   disconnect: Stage1ToolbarButton(
                       tooltip: 'Close',
-                      glyph: Stage1ToolbarGlyph.power,
+                      glyph: Stage1ToolbarGlyph.leaveSession,
                       onPressed: () {}))),
         ));
         await tester.pumpAndSettle();
@@ -462,7 +493,7 @@ void main() {
                 ],
                 disconnect: Stage1ToolbarButton(
                     tooltip: 'Close',
-                    glyph: Stage1ToolbarGlyph.power,
+                    glyph: Stage1ToolbarGlyph.leaveSession,
                     onPressed: () {})))));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Display'));
@@ -486,6 +517,97 @@ void main() {
     await tester.pumpAndSettle();
     expect(changes, [kRemoteViewStyleCustom, kRemoteViewStyleOriginal]);
     expect(find.text('Scale original'), findsNothing);
+  });
+
+  testWidgets('active toolbar glyphs stay centered across button types',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: MyTheme.lightTheme,
+      home: Scaffold(
+        body: Center(
+          child: Stage1SessionToolbar(
+            axis: Axis.horizontal,
+            actions: [
+              Stage1ToolbarButton(
+                tooltip: 'Sound',
+                glyph: Stage1ToolbarGlyph.speaker,
+                active: true,
+                onPressed: () {},
+              ),
+              Stage1ToolbarButton(
+                tooltip: 'Performance',
+                glyph: Stage1ToolbarGlyph.graph,
+                active: true,
+                onPressed: () {},
+              ),
+              Stage1ToolbarButton(
+                tooltip: 'Options',
+                glyph: Stage1ToolbarGlyph.more,
+                menuChildren: [
+                  MenuItemButton(onPressed: () {}, child: const Text('Choice')),
+                ],
+              ),
+              Stage1ToolbarButton(
+                tooltip: 'Monitor',
+                monitor: const Icon(Icons.monitor),
+                active: true,
+                topLevel: false,
+                onPressed: () {},
+              ),
+            ],
+            disconnect: const SizedBox.shrink(),
+          ),
+        ),
+      ),
+    ));
+
+    void expectCentered(String label, Finder glyph) {
+      final button = find.byTooltip(label);
+      final content = find.descendant(of: button, matching: glyph);
+      expect(tester.getCenter(content), tester.getCenter(button));
+    }
+
+    for (final label in ['Sound', 'Performance', 'Options']) {
+      expectCentered(label, find.byType(SvgPicture));
+    }
+    expectCentered('Monitor', find.byIcon(Icons.monitor));
+    final context = tester.element(find.byTooltip('Sound'));
+    final selected = Stage1ToolbarStyle.button(context, active: true);
+    final unselected = Stage1ToolbarStyle.button(context);
+    expect(unselected.backgroundColor!.resolve({WidgetState.focused}),
+        isNot(selected.backgroundColor!.resolve({})));
+
+    await tester.tap(find.byTooltip('Options'));
+    await tester.pumpAndSettle();
+    expect(find.text('Choice'), findsOneWidget);
+    expectCentered('Options', find.byType(SvgPicture));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('icon-only toolbar actions reveal their name on keyboard focus',
+      (tester) async {
+    var disconnects = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Stage1SessionToolbar(
+          axis: Axis.horizontal,
+          actions: const [],
+          disconnect: Stage1ToolbarButton(
+            tooltip: 'Disconnect remote session',
+            glyph: Stage1ToolbarGlyph.leaveSession,
+            danger: true,
+            onPressed: () => disconnects++,
+          ),
+        ),
+      ),
+    ));
+    expect(find.text('Disconnect remote session'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(find.text('Disconnect remote session'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(disconnects, 1);
   });
 
   testWidgets('toolbar hover, disabled and nested actions stay local',
@@ -570,11 +692,13 @@ void main() {
               Positioned(
                 left: 10,
                 right: 10,
+                top: 64,
                 bottom: 10,
                 child: Align(
                   alignment: Alignment.bottomLeft,
                   child: Stage1SessionQualityMonitor(
                     model: model,
+                    movable: true,
                     onHide: () {
                       hides++;
                       binding.show = false;
@@ -587,9 +711,25 @@ void main() {
           ),
         ),
       ));
+      final grip = find.byIcon(Icons.open_with);
+      final start = tester.getCenter(grip);
+      await tester.drag(grip, const Offset(90, -55), kind: kind);
+      await tester.pump();
+      final moved = tester.getCenter(grip);
+      expect(moved.dx, greaterThan(start.dx));
+      expect(moved.dy, lessThan(start.dy));
       await tester.tap(find.text('- FPS'), kind: kind);
       await tester.pump();
       expect(find.text('Speed'), findsOneWidget);
+      final expanded = tester.getCenter(grip);
+      await tester.drag(grip, const Offset(-60, 45), kind: kind);
+      await tester.pump();
+      expect(tester.getCenter(grip).dx, lessThan(expanded.dx));
+      expect(tester.getCenter(grip).dy, greaterThan(expanded.dy));
+      final close = find.widgetWithIcon(TextButton, Icons.close);
+      expect(tester.widget<TextButton>(close).style!.splashFactory,
+          NoSplash.splashFactory);
+      expect(tester.getSize(close), const Size(28, 28));
       await tester.tap(find.text('Speed'), kind: kind);
       await tester.pump();
       expect(downs, 0);

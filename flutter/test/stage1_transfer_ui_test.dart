@@ -7,6 +7,7 @@ import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:uuid/uuid.dart';
@@ -108,6 +109,39 @@ void main() {
           ),
         ));
   }
+
+  testWidgets('file toolbar uses shared glyphs and keeps disabled delete',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 620));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    model.localController.directory.value.entries = [
+      Entry()
+        ..name = 'sample.txt'
+        ..path = '/sample.txt',
+    ];
+
+    await tester.pumpWidget(layout(Brightness.dark));
+    await tester.pumpAndSettle();
+    Finder glyphs(String tooltip) => find.descendant(
+        of: find.byTooltip(tooltip), matching: find.byType(SvgPicture));
+
+    for (final tooltip in [
+      'Back',
+      'Parent directory',
+      'Search',
+      'Refresh File',
+      'Home',
+      'Create Folder',
+      'More',
+    ]) {
+      expect(glyphs(tooltip).hitTestable(), findsNWidgets(2));
+    }
+    expect(glyphs('Delete'), findsNothing);
+    await tester.tap(find.text('sample.txt'));
+    await tester.pumpAndSettle();
+    expect(glyphs('Delete').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
       'narrow panes keep keyboard selection and send in both directions above queue',

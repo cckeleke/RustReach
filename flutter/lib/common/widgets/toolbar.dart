@@ -1399,7 +1399,7 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
             ffi.inputModel.relativeMouseMode.value = previousValue;
           }
         },
-        child: Text(translate('Relative mouse mode'))));
+        child: Text(translate('Game mode'))));
   }
 
   // reverse mouse wheel

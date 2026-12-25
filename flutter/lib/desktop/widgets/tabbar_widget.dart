@@ -21,6 +21,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../utils/multi_window_manager.dart';
+import 'stage1_home_style.dart';
 
 const double _kTabBarHeight = kDesktopRemoteTabBarHeight;
 const double _kIconSize = 18;
@@ -1015,6 +1016,19 @@ class _ListView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final useHomePalette = isWindows &&
+        !kUseCompatibleUiMode &&
+        switch (controller.tabType) {
+          DesktopTabType.remoteScreen ||
+          DesktopTabType.fileTransfer ||
+          DesktopTabType.viewCamera ||
+          DesktopTabType.portForward =>
+            !bind.isCustomClient() &&
+                !bind.isIncomingOnly() &&
+                !bind.isOutgoingOnly(),
+          _ => false,
+        };
+    final activeAccent = useHomePalette ? Stage1HomeStyle.accent(context) : null;
     return Obx(() => ListView(
         controller: state.value.scrollController,
         scrollDirection: Axis.horizontal,
@@ -1055,10 +1069,12 @@ class _ListView extends StatelessWidget {
                     tabBuilder: tabBuilder,
                     tabMenuBuilder: tabMenuBuilder,
                     maxLabelWidth: maxLabelWidth,
-                    selectedTabBackgroundColor: selectedTabBackgroundColor ??
+                    selectedTabBackgroundColor: activeAccent?.withOpacity(.12) ??
+                        selectedTabBackgroundColor ??
                         MyTheme.tabbar(context).selectedTabBackgroundColor,
                     unSelectedTabBackgroundColor: unSelectedTabBackgroundColor,
-                    selectedBorderColor: selectedBorderColor,
+                    selectedBorderColor: activeAccent ?? selectedBorderColor,
+                    activeAccent: activeAccent,
                   ),
                 );
                 return GestureDetector(
@@ -1086,6 +1102,7 @@ class _Tab extends StatefulWidget {
   final Color? selectedTabBackgroundColor;
   final Color? unSelectedTabBackgroundColor;
   final Color? selectedBorderColor;
+  final Color? activeAccent;
 
   const _Tab({
     Key? key,
@@ -1105,6 +1122,7 @@ class _Tab extends StatefulWidget {
     this.selectedTabBackgroundColor,
     this.unSelectedTabBackgroundColor,
     this.selectedBorderColor,
+    this.activeAccent,
   }) : super(key: key);
 
   @override
@@ -1125,7 +1143,7 @@ class _TabState extends State<_Tab> with RestorationMixin {
           isSelected ? widget.selectedIcon : widget.unselectedIcon,
           size: _kIconSize,
           color: isSelected
-              ? MyTheme.tabbar(context).selectedTabIconColor
+              ? widget.activeAccent ?? MyTheme.tabbar(context).selectedTabIconColor
               : MyTheme.tabbar(context).unSelectedTabIconColor,
         ).paddingOnly(right: 5));
     final labelWidget = Obx(() {
@@ -1141,7 +1159,7 @@ class _TabState extends State<_Tab> with RestorationMixin {
               textAlign: TextAlign.center,
               style: TextStyle(
                   color: isSelected
-                      ? MyTheme.tabbar(context).selectedTextColor
+                      ? widget.activeAccent ?? MyTheme.tabbar(context).selectedTextColor
                       : MyTheme.tabbar(context).unSelectedTextColor),
               overflow: TextOverflow.ellipsis,
             ),

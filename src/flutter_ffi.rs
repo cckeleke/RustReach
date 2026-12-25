@@ -2003,7 +2003,12 @@ pub fn session_send_mouse(session_id: SessionID, msg: String) {
             // relative move events when the client exits relative mouse mode.
             if !active {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                crate::keyboard::set_relative_mouse_mode_state(false);
+                {
+                    crate::keyboard::set_relative_mouse_mode_state(false);
+                    if m.contains_key("restore_remote_cursor") {
+                        set_game_cursor_subscription(session_id, false);
+                    }
+                }
                 return;
             }
 
@@ -2051,7 +2056,10 @@ pub fn session_send_mouse(session_id: SessionID, msg: String) {
 
             // All validation passed - marker will be forwarded as a no-op relative move.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            crate::keyboard::set_relative_mouse_mode_state(true);
+            {
+                crate::keyboard::set_relative_mouse_mode_state(true);
+                set_game_cursor_subscription(session_id, true);
+            }
         }
 
         let alt = m.get("alt").is_some();
@@ -2090,6 +2098,27 @@ pub fn session_send_mouse(session_id: SessionID, msg: String) {
         if let Some(session) = sessions::get_session_by_session_id(&session_id) {
             session.send_mouse(mask, x, y, alt, ctrl, shift, command);
         }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn set_game_cursor_subscription(session_id: SessionID, active: bool) {
+    use crate::client::{Data, Interface};
+    use base::message_proto::{option_message::BoolOption, Message, Misc, OptionMessage};
+
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        // Update the live subscription without saving a peer preference.
+        let show = active
+            || session.get_toggle_option("show-remote-cursor".to_owned())
+            || session.get_toggle_option("view-only".to_owned());
+        let mut misc = Misc::new();
+        misc.set_option(OptionMessage {
+            show_remote_cursor: (if show { BoolOption::Yes } else { BoolOption::No }).into(),
+            ..Default::default()
+        });
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        session.send(Data::Message(msg));
     }
 }
 

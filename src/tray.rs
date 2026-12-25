@@ -84,17 +84,23 @@ fn make_tray() -> hbb_common::ResultType<()> {
     } else {
         tray_menu.append_items(&[&open_i]).ok();
     }
-    let tooltip = |count: usize| {
+    let app_name = crate::get_app_name();
+    let tooltip_name = if cfg!(all(windows, feature = "flutter")) && app_name == "RustDesk" {
+        "RustReach".to_owned()
+    } else {
+        app_name
+    };
+    let tooltip = move |count: usize| {
         if count == 0 {
             format!(
                 "{} {}",
-                crate::get_app_name(),
+                tooltip_name,
                 translate("Service is running".to_owned()),
             )
         } else {
             format!(
                 "{} - {}\n{}",
-                crate::get_app_name(),
+                tooltip_name,
                 translate("Ready".to_owned()),
                 translate("{".to_string() + &format!("{count}") + "} sessions"),
             )

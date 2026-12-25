@@ -17,6 +17,8 @@ import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
 import '../../desktop/widgets/stage1_device_art.dart';
 import '../../desktop/widgets/stage1_home_shell.dart';
+import '../../desktop/widgets/stage1_home_style.dart';
+import '../../desktop/widgets/stage1_peer_status.dart';
 import '../../desktop/widgets/stage1_workspace.dart';
 import 'package:stage1_settings_ui/stage1_window_ui.dart' show PeerUiType;
 export 'package:stage1_settings_ui/stage1_window_ui.dart' show PeerUiType;
@@ -106,6 +108,9 @@ class _PeerCardState extends State<_PeerCard>
 
   Widget _buildLandscape() {
     final peer = super.widget.peer;
+    final stage1Card = isWindows && !isWebDesktop &&
+        (peerCardUiType.value == PeerUiType.grid ||
+            context.findAncestorWidgetOfExactType<Stage1DeviceGrid>() != null);
     var deco = Rx<BoxDecoration?>(
       BoxDecoration(
         border: Border.all(color: Colors.transparent, width: _borderWidth),
@@ -118,7 +123,9 @@ class _PeerCardState extends State<_PeerCard>
       onEnter: (evt) {
         deco.value = BoxDecoration(
           border: Border.all(
-              color: Theme.of(context).colorScheme.primary,
+              color: stage1Card
+                  ? Stage1HomeStyle.accent(context)
+                  : Theme.of(context).colorScheme.primary,
               width: _borderWidth),
           borderRadius: BorderRadius.circular(
             peerCardUiType.value == PeerUiType.grid ? _cardRadius : _tileRadius,
@@ -134,8 +141,7 @@ class _PeerCardState extends State<_PeerCard>
         );
       },
       // Wide Windows cards put the action bar outside the double-click target.
-      child: isWindows && !isWebDesktop && (peerCardUiType.value == PeerUiType.grid ||
-          context.findAncestorWidgetOfExactType<Stage1DeviceGrid>() != null)
+      child: stage1Card
           ? _buildPeerCard(context, peer, deco)
           : gestureDetector(
               child: Obx(() => peerCardUiType.value == PeerUiType.grid
@@ -445,13 +451,18 @@ class _PeerCardState extends State<_PeerCard>
     final connectLabel = translate('Connect');
     final zh = connectLabel == '连接';
     // A false flag also covers peers for which no status has arrived yet.
-    final offline = !peer.online &&
+    final directIp = isStage1DirectIp(peer.id);
+    final online = !directIp && peer.online;
+    final offline = !directIp && !online &&
         (widget.tab == PeerTabIndex.recent || widget.tab == PeerTabIndex.fav) &&
         Stage1Workspace.of(context)?.offline.contains(peer.id) == true;
-    final status = peer.online
-        ? (zh ? '在线' : translate('Online'))
-        : offline ? (zh ? '离线' : translate('Offline'))
-        : (zh ? '状态未知' : translate('Unknown'));
+    final status = directIp
+        ? (zh ? 'IP 直连' : translate('Direct IP Access'))
+        : online
+            ? (zh ? '在线' : translate('Online'))
+            : offline
+                ? (zh ? '离线' : translate('Offline'))
+                : (zh ? '状态未知' : translate('Unknown'));
     final colors = _frontN(peer.tags, 25)
         .map((e) => gFFI.abModel.getCurrentAbTagColor(e))
         .toList();
@@ -479,7 +490,7 @@ class _PeerCardState extends State<_PeerCard>
                 child: Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: CircleAvatar(radius: 3,
-                        backgroundColor: peer.online ? Colors.green : kColorWarn))),
+                        backgroundColor: online ? Colors.green : kColorWarn))),
             action: model.multiSelectionMode
                 ? checkBoxOrActionMoreLandscape(peer, isTile: false)
                 : Builder(builder: (anchor) => IconButton(
@@ -489,13 +500,15 @@ class _PeerCardState extends State<_PeerCard>
                     constraints: const BoxConstraints.tightFor(width: 28, height: 28),
                     onPressed: () => _showAnchoredMenu(anchor, peer))),
             wrapBody: (body) => gestureDetector(child: body, model: model),
-            online: peer.online,
+            online: online,
             offline: offline,
             refreshLabel: zh ? '刷新状态' : translate('Refresh'),
             onRefresh: () => bind.queryOnlines(ids: [peer.id]),
             status: status,
             selecting: model.multiSelectionMode,
-            connectLabel: zh ? (peer.online ? '连接桌面' : '尝试连接') : connectLabel,
+            connectLabel: zh
+                ? (online || directIp ? '连接桌面' : '尝试连接')
+                : connectLabel,
             fileLabel: zh ? '传文件' : translate('Transfer file'),
             moreLabel: zh ? '更多' : translate('More'),
             onConnect: () => widget.connect(context, peer.id),

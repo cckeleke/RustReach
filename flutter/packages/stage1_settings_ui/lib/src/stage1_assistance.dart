@@ -187,27 +187,40 @@ class Stage1Installation extends StatelessWidget {
       required this.title,
       required this.message,
       required this.actionLabel,
-      required this.onInstall});
+      required this.onInstall,
+      this.compact = false});
 
   final String title, message, actionLabel;
   final VoidCallback onInstall;
+  final bool compact;
 
   @override
-  Widget build(BuildContext context) => _HomePageBody(title: title, children: [
-        _Card(children: [
-          Text(message, style: const TextStyle(height: 1.6)),
-          const SizedBox(height: 18),
-          ElevatedButton.icon(
-              style: Stage1HomeStyle.primaryButton(context).copyWith(
-                minimumSize: const WidgetStatePropertyAll(Size(0, 38)),
-                visualDensity: VisualDensity.standard,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: onInstall,
-              icon: const Icon(Icons.install_desktop_rounded, size: 18),
-              label: Text(actionLabel)),
-        ]),
-      ]);
+  Widget build(BuildContext context) {
+    final card = _Card(children: [
+      if (compact) ...[
+        Semantics(
+            header: true,
+            child: Text(title,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700))),
+        const SizedBox(height: 8),
+      ],
+      Text(message, style: const TextStyle(height: 1.6)),
+      const SizedBox(height: 18),
+      ElevatedButton.icon(
+          style: Stage1HomeStyle.primaryButton(context).copyWith(
+            minimumSize: const WidgetStatePropertyAll(Size(0, 38)),
+            visualDensity: VisualDensity.standard,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          onPressed: onInstall,
+          icon: const Icon(Icons.install_desktop_rounded, size: 18),
+          label: Text(actionLabel)),
+    ]);
+    return compact
+        ? Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: card)
+        : _HomePageBody(title: title, children: [card]);
+  }
 }
 
 class _HomePageBody extends StatelessWidget {

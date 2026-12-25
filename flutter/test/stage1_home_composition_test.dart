@@ -21,6 +21,7 @@ import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/stage1_assistance.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_install_form.dart';
 import 'package:flutter_hbb/desktop/widgets/stage1_title_bar.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart'
     show showServerSettingsWithValue;
@@ -156,6 +157,7 @@ class _CompositionClient extends Fake implements RustdeskImpl {
         'Accessible devices': '可访问的设备',
         'Control Remote Desktop': '控制远程桌面',
         'About': '关于',
+        'Website': '网站',
         'Hardware Codec': '硬件编解码',
         'Close': '关闭',
         'Settings': '设置',
@@ -270,7 +272,7 @@ ThemeData _fixtureTheme(ThemeData theme) => theme.copyWith(
 
 Future<GlobalKey> _pumpComposition(
     WidgetTester tester, Brightness brightness, Size size, double textScale,
-    {bool fullWindow = false}) async {
+    {bool fullWindow = false, Stage1Installation? update}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
   final id = TextEditingController(text: '621 408 357');
@@ -300,11 +302,12 @@ Future<GlobalKey> _pumpComposition(
     ),
     installation: fullWindow
         ? Stage1Installation(
-            title: '安装 RustDesk',
+            title: '安装 RustReach',
             message: '安装提示示例',
             actionLabel: '安装',
             onInstall: () => fail('must not install'))
         : null,
+    update: update,
     footer: const [],
     identity: Stage1LocalIdentity(
       title: '这台电脑',
@@ -742,6 +745,36 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
   }
+  testWidgets('update sidebar opens a review page without launching setup',
+      (tester) async {
+    var opens = 0;
+    await _pumpComposition(tester, Brightness.dark, const Size(1000, 700), 1,
+        fullWindow: true,
+        update: Stage1Installation(
+          title: '更新 RustReach',
+          message: '覆盖安装说明',
+          actionLabel: '打开安装界面',
+          onInstall: () => opens++,
+        ));
+    expect(find.text('RustReach'), findsOneWidget);
+    expect(find.text('覆盖安装说明'), findsNothing);
+    await tester.tap(find.text('更新 RustReach'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('覆盖安装说明')).dx, greaterThan(202));
+    expect(opens, 0);
+    final setup = find.ancestor(
+      of: find.text('打开安装界面'),
+      matching: find.byWidgetPredicate((widget) => widget is ElevatedButton),
+    );
+    final surface =
+        find.descendant(of: setup, matching: find.byType(Material)).first;
+    expect(tester.widget<Material>(surface).color, const Color(0xff9ea6ff));
+    await tester.tap(find.text('打开安装界面'));
+    expect(opens, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 550));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('embedded settings at 800x600 keeps every category reachable',
       (tester) async {
     await _pumpComposition(tester, Brightness.light, const Size(800, 600), 1,
@@ -754,11 +787,55 @@ void main() {
       expect(tester.widget<Stage1SettingsCategories>(
           find.byType(Stage1SettingsCategories)).selected,
           DesktopSettingPage.tabKeys.indexOf(page));
+      if (page == SettingsTabKey.about) {
+        final upstream = find.text('RustDesk 原版官网');
+        final fork = find.text('RustReach 改版 · GitHub');
+        expect(upstream, findsOneWidget);
+        expect(fork, findsOneWidget);
+        expect(tester.getTopLeft(fork).dy,
+            greaterThan(tester.getTopLeft(upstream).dy));
+      }
       expect(tester.takeException(), isNull, reason: page.name);
     }
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 1));
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+  testWidgets('install and update form comparison uses the same viewport',
+      (tester) async {
+    final boundary = GlobalKey();
+    for (final updating in [false, true]) {
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          body: RepaintBoundary(
+            key: boundary,
+            child: Stage1InstallForm(
+              translate: (key) => key == 'agreement_tip'
+                  ? 'By continuing, you accept the license agreement.'
+                  : key,
+              path: r'C:\Program Files\RustDesk',
+              warning: const SizedBox.shrink(),
+              options: const [
+                CheckboxListTile(value: true, onChanged: null,
+                    title: Text('Create desktop icon')),
+              ],
+              busy: false,
+              updating: updating,
+              onChoosePath: () {},
+              onLicense: () {},
+              onInstall: () {},
+              onCancel: () {},
+              onPortable: () {},
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await _saveImage(tester, boundary, Brightness.dark,
+          updating ? '安装表单对照-覆盖更新' : '安装表单对照-首次安装');
+    }
+  });
+
   testWidgets('embedded settings show policy-disabled network and display switches',
       (tester) async {
     client.fixedOptions.addAll([kOptionAllowWebSocket, kKeyReverseMouseWheel]);
@@ -1001,7 +1078,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 550));
       final form = tester.state(find.byType(ConnectionPage));
       expect(find.text('安装提示示例'), findsNothing);
-      await tester.tap(find.text('安装 RustDesk'));
+      await tester.tap(find.text('安装 RustReach'));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(find.text('安装提示示例')).dx, greaterThan(202));
       await _saveImage(tester, key, brightness, 'UI-006-安装说明');

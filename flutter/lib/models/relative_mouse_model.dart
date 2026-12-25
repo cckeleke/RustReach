@@ -455,6 +455,7 @@ class RelativeMouseModel {
       _sendMouseMessageToSession(
         {
           'relative_mouse_mode': '0',
+          if (isDesktop && enabled.value) 'restore_remote_cursor': '1',
         },
         disableRelativeOnError: false,
         bypassKeyboardPerm: true,
@@ -1021,6 +1022,7 @@ class RelativeMouseModel {
     _sendMouseMessageToSession(
       {
         'relative_mouse_mode': '0',
+        if (isDesktop && enabled.value) 'restore_remote_cursor': '1',
       },
       disableRelativeOnError: false,
       bypassKeyboardPerm: true,

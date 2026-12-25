@@ -306,6 +306,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   }
 
   Widget _buildSinglePage() {
+    final updating = bind.mainIsInstalled();
     return ValueListenableBuilder<TextEditingValue>(
       valueListenable: controller,
       builder: (context, value, child) => Obx(() {
@@ -320,6 +321,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
             );
         return Stage1InstallForm(
           translate: translate,
+          updating: updating,
           path: value.text,
           warning: InstallDirectoryWarning(directoryPath: value.text),
           options: [

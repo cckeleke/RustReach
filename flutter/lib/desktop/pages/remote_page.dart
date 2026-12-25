@@ -997,13 +997,13 @@ class _RemotePageState extends State<RemotePage>
     ];
 
     if (!_ffi.canvasModel.cursorEmbedded) {
-      paints
-          .add(Obx(() => _showRemoteCursor.isFalse || _remoteCursorMoved.isFalse
-              ? Offstage()
-              : CursorPaint(
-                  id: widget.id,
-                  zoomCursor: _zoomCursor,
-                )));
+      paints.add(Obx(() {
+        final showCursor =
+            _showRemoteCursor.value || _ffi.inputModel.relativeMouseMode.value;
+        return showCursor && _remoteCursorMoved.value
+            ? CursorPaint(id: widget.id, zoomCursor: _zoomCursor)
+            : const Offstage();
+      }));
     }
     if (isWindows && !isWeb) {
       // Keep local controls outside raw remote input listeners.
@@ -1017,6 +1017,7 @@ class _RemotePageState extends State<RemotePage>
           alignment: Alignment.bottomLeft,
           child: Stage1SessionQualityMonitor(
             model: _ffi.qualityMonitorModel,
+            movable: true,
             onHide: () async {
               await bind.sessionToggleOption(
                   sessionId: _ffi.sessionId, value: 'show-quality-monitor');

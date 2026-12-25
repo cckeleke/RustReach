@@ -124,7 +124,7 @@ void main() {
           ],
           disconnect: Stage1ToolbarButton(
               tooltip: 'Close',
-              glyph: Stage1ToolbarGlyph.power,
+              glyph: Stage1ToolbarGlyph.leaveSession,
               onPressed: () {}),
         ),
       ),

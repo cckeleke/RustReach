@@ -20,12 +20,13 @@ class Stage1Workspace extends StatefulWidget {
       required this.content,
       required this.assistance,
       this.installation,
+      this.update,
       required this.selectRecent});
   final Widget identity;
   final List<Widget> footer;
   final Widget content;
   final Widget Function(VoidCallback openDevices) assistance;
-  final Stage1Installation? installation;
+  final Stage1Installation? installation, update;
   final VoidCallback selectRecent;
 
   static Stage1Scope? of(BuildContext context) =>
@@ -61,7 +62,8 @@ class Stage1WorkspaceState extends State<Stage1Workspace> {
   @override
   void didUpdateWidget(Stage1Workspace oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_panel == Stage1Panel.installation && widget.installation == null) {
+    if ((_panel == Stage1Panel.installation && widget.installation == null) ||
+        (_panel == Stage1Panel.update && widget.update == null)) {
       _panel = null;
     }
   }
@@ -149,7 +151,8 @@ class Stage1WorkspaceState extends State<Stage1Workspace> {
           show: (panel) => panel == Stage1Panel.settings
               ? showSettings(SettingsTabKey.general) : _show(panel),
           identity: widget.identity, content: widget.content,
-          installation: widget.installation, assistance: widget.assistance,
+          installation: widget.installation, update: widget.update,
+          assistance: widget.assistance,
           openDevices: _openDevices, footer: widget.footer,
           canOpenRecent: canOpenRecent,
           settings: !bind.isDisableSettings() && DesktopSettingPage.tabKeys.isNotEmpty

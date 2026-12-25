@@ -154,7 +154,7 @@ final List<KeyboardShortcutActionGroup> kKeyboardShortcutActionGroups = [
     KeyboardShortcutActionEntry(
         kShortcutActionToggleSwapCtrlCmd, 'Swap control-command key'),
     KeyboardShortcutActionEntry(
-        kShortcutActionToggleRelativeMouseMode, 'Relative mouse mode'),
+        kShortcutActionToggleRelativeMouseMode, 'Game mode'),
     KeyboardShortcutActionEntry(
         kShortcutActionToggleReverseMouseWheel, 'Reverse mouse wheel'),
     KeyboardShortcutActionEntry(

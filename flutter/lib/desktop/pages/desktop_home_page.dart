@@ -19,6 +19,7 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:get/get.dart';
+import 'package:path/path.dart' as path;
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
@@ -161,14 +162,52 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           identity: identity(),
           assistance: identity,
           installation: _stage1Installation(zh),
+          update: _stage1Update(zh),
           footer: [
-            buildPresetPasswordWarning(),
+            buildPresetPasswordWarning(
+              loading: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Stage1HomeStyle.accent(context),
+                  ),
+                ),
+              ),
+            ),
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value,
                 installationInSidebar: true)),
           ],
           content: buildRightPane(context),
         );
       }),
+    );
+  }
+
+  Stage1Installation? _stage1Update(bool zh) {
+    if (bind.isDisableInstallation() ||
+        bind.mainGetBuildinOption(key: kOptionHideHelpCards) == 'Y' ||
+        !bind.mainIsInstalled()) return null;
+    final installedExe = path.windows.join(bind.installInstallPath(), '$appName.exe');
+    final runningExe = Platform.resolvedExecutable;
+    if (path.windows.equals(runningExe, installedExe)) return null;
+    try {
+      if (FileSystemEntity.identicalSync(runningExe, installedExe)) return null;
+    } on FileSystemException {
+      // A missing or inaccessible installed executable cannot be offered for update.
+      return null;
+    }
+    return Stage1Installation(
+      title: zh ? '更新 RustReach' : 'Update RustReach',
+      message: zh
+          ? '使用当前便携包覆盖已安装的 RustReach。打开安装界面后，请核对安装目录和选项，再手动确认。'
+          : 'Use this portable copy to replace the installed RustReach. Review the installation path and options in setup before confirming.',
+      actionLabel: zh ? '打开安装界面' : 'Open setup',
+      onInstall: () async {
+        await rustDeskWinManager.closeAllSubWindows();
+        bind.mainUpdateMe();
+      },
     );
   }
 
@@ -184,7 +223,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     return Stage1Installation(
       title: service
           ? (zh ? '安装服务' : translate('Service'))
-          : (zh ? '安装 RustDesk' : translate('Installation')),
+          : (zh ? '安装 RustReach' : 'Install RustReach'),
       message: translate(service ? 'install_daemon_tip' : 'install_tip'),
       actionLabel: translate('Install'),
       onInstall: () async {
@@ -609,7 +648,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           await rustDeskWinManager.closeAllSubWindows();
           bind.mainGotoInstall();
         });
-      } else if (bind.mainIsInstalledLowerVersion()) {
+      } else if (!installationInSidebar && bind.mainIsInstalledLowerVersion()) {
         return buildInstallCard(
             "Status", "Your installation is lower version.", "Click to upgrade",
             () async {

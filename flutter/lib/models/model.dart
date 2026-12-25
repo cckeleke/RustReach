@@ -3826,7 +3826,9 @@ class CursorModel with ChangeNotifier {
 
   /// Update the cursor position.
   updateCursorPosition(Map<String, dynamic> evt, String id) async {
-    if (!isConnIn2Secs()) {
+    final input = parent.target?.inputModel;
+    final gameMode = isDesktop && input?.relativeMouseMode.value == true;
+    if (!isConnIn2Secs() && !gameMode) {
       gotMouseControl = false;
       _lastPeerMouse = DateTime.now();
     }

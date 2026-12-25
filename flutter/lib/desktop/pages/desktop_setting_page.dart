@@ -628,7 +628,7 @@ class _GeneralState extends State<_General> {
         }, enabled: serviceBtnEnabled.value, embedded: Stage1SettingsPanel.contains(context));
       return _Card(title: 'Service', children: [
         if (Stage1SettingsPanel.contains(context))
-          Stage1SettingRow(label: "RustDesk ${translate('Service')}", control: button)
+          Stage1SettingRow(label: "RustReach ${translate('Service')}", control: button)
         else button,
       ]);
     });
@@ -2824,10 +2824,22 @@ class _AboutState extends State<_About> {
       final fingerprint = data['fingerprint'].toString();
       final myId = data['myId'].toString();
       const linkStyle = TextStyle(decoration: TextDecoration.underline);
+      final showProjectLinks =
+          isWindows && !isWeb && !bind.isCustomClient();
+      final website = translate('Website');
+      final (upstreamLabel, projectLabel) = switch (website) {
+        '网站' => ('RustDesk 原版官网', 'RustReach 改版 · GitHub'),
+        '網站' => ('RustDesk 原版官網', 'RustReach 改版 · GitHub'),
+        _ => ('RustDesk upstream website', 'RustReach fork · GitHub'),
+      };
       final scrollController = ScrollController();
       return SingleChildScrollView(
         controller: scrollController,
-        child: _Card(title: translate('About RustDesk'), children: [
+        child: _Card(
+            title: showProjectLinks
+                ? translate('About RustDesk').replaceAll('RustDesk', 'RustReach')
+                : translate('About RustDesk'),
+            children: [
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2860,9 +2872,15 @@ class _AboutState extends State<_About> {
                     launchUrlString('https://rustdesk.com');
                   },
                   child: Text(
-                    translate('Website'),
+                    showProjectLinks ? upstreamLabel : website,
                     style: linkStyle,
                   ).marginSymmetric(vertical: 4.0)),
+              if (showProjectLinks)
+                InkWell(
+                    onTap: () =>
+                        launchUrlString('https://github.com/cckeleke/RustReach'),
+                    child: Text(projectLabel, style: linkStyle)
+                        .marginSymmetric(vertical: 4.0)),
               Container(
                 decoration: BoxDecoration(
                     color: Stage1SettingsPanel.contains(context)

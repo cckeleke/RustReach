@@ -366,14 +366,16 @@ fn run_pos(sp: EmptyExtraFieldService, state: &mut StatePos) -> ResultType<()> {
             y,
             ..Default::default()
         });
-        let exclude = {
-            let now = get_time();
-            let lock = LATEST_PEER_INPUT_CURSOR.lock().unwrap();
-            if now - lock.time < 300 {
-                lock.conn
-            } else {
-                0
-            }
+        let (conn, input_time) = {
+            let input = LATEST_PEER_INPUT_CURSOR.lock().unwrap();
+            (input.conn, input.time)
+        };
+        // A relative controller needs the actual host position. It cannot
+        // position the cursor overlay from the deltas it sends.
+        let exclude = if get_time() - input_time < 300 && !is_relative_mouse_active(conn) {
+            conn
+        } else {
+            0
         };
         sp.send_without(msg_out, exclude);
     }

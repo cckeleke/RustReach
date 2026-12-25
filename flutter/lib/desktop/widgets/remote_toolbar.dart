@@ -704,6 +704,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       if (_stage1 && widget.ffi.connType == ConnType.defaultConn) {
         return Stage1FloatingToolbar(
           collapsed: collapse.value,
+          fullscreen: stateGlobal.fullscreen.value,
+          onToggleFullscreen: () => _setFullscreen(!stateGlobal.fullscreen.value),
           onToggle: () {
             widget.state.switchCollapse(widget.ffi.sessionId);
             triggerAutoHide();
@@ -712,7 +714,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
             _dragging.value = dragging;
             if (!dragging) triggerAutoHide();
           },
-          buildBar: _sessionBar,
+          bar: _sessionBar(),
         );
       }
       final edge = _edge.value;
@@ -947,7 +949,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     );
   }
 
-  Widget _sessionBar(Widget grip) {
+  Widget _sessionBar() {
     const edge = _ToolbarEdge.top;
     const axis = Axis.horizontal;
     final ffi = widget.ffi;
@@ -965,88 +967,75 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     final transfer = controls.where((e) => e.child is Text &&
         (e.child as Text).data == translate('Transfer file')).firstOrNull;
     final send = controls.where((e) => e.actionId == kShortcutActionSendClipboardKeystrokes).firstOrNull;
-    return LayoutBuilder(builder: (context, constraints) {
-      final wide = constraints.maxWidth > 720;
-      final quality = zh ? '画质' : translate('Image Quality');
-      final clip = zh ? '剪贴板' : translate('Clipboard');
-      final file = zh ? '文件' : translate('Transfer file');
-      final more = zh ? '会话选项' : translate('Control Actions');
-      return Stage1SessionToolbar(
-        axis: axis,
-        trailing: grip,
-        actions: [
-          if (display) ...[
-            _IconSubmenuButton(
-              tooltip: 'Image Quality', glyph: Stage1ToolbarGlyph.quality,
-              label: wide ? quality : null, panelTitle: zh ? '画质与帧率' : quality,
-              color: _ToolbarTheme.blueColor, hoverColor: _ToolbarTheme.hoverBlueColor,
-              ffi: ffi, menuChildrenGetter: (_) => [
-                _SessionQualityOptions(id: id, ffi: ffi),
-                _SessionToggles(id: id, ffi: ffi, actions: const {kShortcutActionToggleQualityMonitor}),
-              ],
-            ),
-            _DisplayMenu(
-              id: id, ffi: ffi, state: widget.state, setFullscreen: _setFullscreen,
-              sessionLabel: wide ? '${zh ? '屏幕' : translate('Select Monitor')} ${_MonitorCycle(id, ffi).label}' : '',
-              monitor: multiple ? monitor : null,
-            ),
-          ],
-          if (multiple && (!display || monitor.showMonitorsToolbar)) monitor,
-          if (multiple && mainGetLocalBoolOptionSync(kOptionAllowMonitorSwitchMainToolbar))
-            _MainMonitorSwitchButton(id: id, ffi: ffi),
-          if (transfer != null) Stage1ToolbarButton(
-            tooltip: translate('Transfer file'), glyph: Stage1ToolbarGlyph.folder,
-            label: wide ? file : null, onPressed: transfer.onPressed,
-          ),
-          if (display || send != null) _IconSubmenuButton(
-            tooltip: 'Clipboard', glyph: Stage1ToolbarGlyph.clip,
-            label: wide ? clip : null, panelTitle: clip,
-            color: _ToolbarTheme.blueColor, hoverColor: _ToolbarTheme.hoverBlueColor,
-            ffi: ffi, menuChildrenGetter: (_) => [
-              if (display) _SessionToggles(id: id, ffi: ffi, actions: const {
-                kShortcutActionToggleDisableClipboard, kShortcutActionToggleEnableFileCopyPaste,
-              }, showUnavailable: send == null),
-              if (send != null) MenuButton(ffi: ffi, child: send.child, onPressed: send.onPressed),
-            ],
-          ),
-          if (keyboard) _KeyboardMenu(id: id, ffi: ffi, sessionLabel: wide
-              ? (zh ? '键鼠' : translate('Keyboard Settings')) : ''),
-          if (display) ...[
-            _SessionSound(id: id, ffi: ffi),
-            ListenableBuilder(listenable: ffi.qualityMonitorModel, builder: (_, __) =>
-              Stage1ToolbarButton(
-                tooltip: zh ? '性能信息' : translate('Show quality monitor'),
-                glyph: Stage1ToolbarGlyph.graph, active: ffi.qualityMonitorModel.show,
-                onPressed: () => ffi.shortcutModel.onTriggered(kShortcutActionToggleQualityMonitor),
-              )),
-          ],
-          _VoiceCallMenu(id: id, ffi: ffi),
-          const _RecordMenu(activeOnly: true),
+    final quality = zh ? '画质' : translate('Image Quality');
+    final clip = zh ? '剪贴板' : translate('Clipboard');
+    final more = zh ? '会话选项' : translate('Control Actions');
+    return Stage1SessionToolbar(
+      axis: axis,
+      actions: [
+        if (display) ...[
           _IconSubmenuButton(
-            tooltip: 'Control Actions', glyph: Stage1ToolbarGlyph.more, panelTitle: more,
+            tooltip: 'Image Quality', glyph: Stage1ToolbarGlyph.quality,
+            panelTitle: zh ? '画质与帧率' : quality,
             color: _ToolbarTheme.blueColor, hoverColor: _ToolbarTheme.hoverBlueColor,
             ffi: ffi, menuChildrenGetter: (_) => [
-              Obx(() => CkbMenuButton(value: pin, ffi: ffi,
-                  onChanged: (_) => widget.state.switchPin(), child: Text(translate('Pin Toolbar')))),
-              if (stateGlobal.fullscreen.isTrue)
-                MenuButton(ffi: ffi, child: Text(translate('Minimize')), onPressed: _minimize),
-              _ChatMenu(id: id, ffi: ffi, inPanel: true),
-              const _RecordMenu(inPanel: true),
-              if (ffiModel.isPeerAndroid) _MobileActionMenu(ffi: ffi),
-              _ControlMenu(id: id, ffi: ffi, state: widget.state, inPanel: true),
+              _SessionQualityOptions(id: id, ffi: ffi),
+              _SessionToggles(id: id, ffi: ffi, actions: const {kShortcutActionToggleQualityMonitor}),
             ],
           ),
-          Stage1ToolbarDivider(axis: axis),
-          Obx(() => Stage1ToolbarButton(
-            tooltip: translate(stateGlobal.fullscreen.isTrue ? 'Exit Fullscreen' : 'Fullscreen'),
-            glyph: Stage1ToolbarGlyph.expand, active: stateGlobal.fullscreen.isTrue,
-            onPressed: () => _setFullscreen(!stateGlobal.fullscreen.value),
-          )),
+          _DisplayMenu(
+            id: id, ffi: ffi, state: widget.state, setFullscreen: _setFullscreen,
+            sessionLabel: _MonitorCycle(id, ffi).label,
+            monitor: multiple ? monitor : null,
+          ),
         ],
-        disconnect: _CloseMenu(id: id, ffi: ffi, sessionLabel: wide
-            ? (zh ? '断开' : translate('Disconnect')) : ''),
-      );
-    });
+        if (multiple && (!display || monitor.showMonitorsToolbar)) monitor,
+        if (multiple && mainGetLocalBoolOptionSync(kOptionAllowMonitorSwitchMainToolbar))
+          _MainMonitorSwitchButton(id: id, ffi: ffi),
+        if (transfer != null) Stage1ToolbarButton(
+          tooltip: translate('Transfer file'), glyph: Stage1ToolbarGlyph.folder,
+          onPressed: transfer.onPressed,
+        ),
+        if (display || send != null) _IconSubmenuButton(
+          tooltip: 'Clipboard', glyph: Stage1ToolbarGlyph.clip,
+          panelTitle: clip,
+          color: _ToolbarTheme.blueColor, hoverColor: _ToolbarTheme.hoverBlueColor,
+          ffi: ffi, menuChildrenGetter: (_) => [
+            if (display) _SessionToggles(id: id, ffi: ffi, actions: const {
+              kShortcutActionToggleDisableClipboard, kShortcutActionToggleEnableFileCopyPaste,
+            }, showUnavailable: send == null),
+            if (send != null) MenuButton(ffi: ffi, child: send.child, onPressed: send.onPressed),
+          ],
+        ),
+        if (keyboard) _KeyboardMenu(id: id, ffi: ffi, sessionLabel: ''),
+        if (display) ...[
+          _SessionSound(id: id, ffi: ffi),
+          ListenableBuilder(listenable: ffi.qualityMonitorModel, builder: (_, __) =>
+            Stage1ToolbarButton(
+              tooltip: zh ? '性能信息' : translate('Show quality monitor'),
+              glyph: Stage1ToolbarGlyph.graph, active: ffi.qualityMonitorModel.show,
+              onPressed: () => ffi.shortcutModel.onTriggered(kShortcutActionToggleQualityMonitor),
+            )),
+        ],
+        _VoiceCallMenu(id: id, ffi: ffi),
+        const _RecordMenu(activeOnly: true),
+        _IconSubmenuButton(
+          tooltip: 'Control Actions', glyph: Stage1ToolbarGlyph.more, panelTitle: more,
+          color: _ToolbarTheme.blueColor, hoverColor: _ToolbarTheme.hoverBlueColor,
+          ffi: ffi, menuChildrenGetter: (_) => [
+            Obx(() => CkbMenuButton(value: pin, ffi: ffi,
+                onChanged: (_) => widget.state.switchPin(), child: Text(translate('Pin Toolbar')))),
+            if (stateGlobal.fullscreen.isTrue)
+              MenuButton(ffi: ffi, child: Text(translate('Minimize')), onPressed: _minimize),
+            _ChatMenu(id: id, ffi: ffi, inPanel: true),
+            const _RecordMenu(inPanel: true),
+            if (ffiModel.isPeerAndroid) _MobileActionMenu(ffi: ffi),
+            _ControlMenu(id: id, ffi: ffi, state: widget.state, inPanel: true),
+          ],
+        ),
+      ],
+      disconnect: _CloseMenu(id: id, ffi: ffi),
+    );
   }
 
   ThemeData themeData() {
@@ -1531,7 +1520,8 @@ class _SessionSoundState extends State<_SessionSound> {
     final muted = bind.sessionGetToggleOptionSync(sessionId: ffi.sessionId, arg: 'disable-audio');
     return Stage1ToolbarButton(
       tooltip: translate(muted ? 'Enable audio' : 'Mute'),
-      glyph: Stage1ToolbarGlyph.speaker, danger: muted,
+      glyph: muted ? Stage1ToolbarGlyph.speakerMuted : Stage1ToolbarGlyph.speaker,
+      danger: muted,
       onPressed: () async {
         if (ffi.ffiModel.permissions['audio'] == false) return;
         await bind.sessionToggleOption(sessionId: ffi.sessionId, value: 'disable-audio');
@@ -3302,23 +3292,31 @@ class _RecordMenu extends StatelessWidget {
 class _CloseMenu extends StatelessWidget {
   final String id;
   final FFI ffi;
-  final String? sessionLabel;
-  const _CloseMenu({Key? key, required this.id, required this.ffi, this.sessionLabel})
+  const _CloseMenu({Key? key, required this.id, required this.ffi})
       : super(key: key);
+
+  Future<void> _disconnect() async {
+    if (await showConnEndAuditDialogCloseCanceled(ffi: ffi)) return;
+    closeConnection(id: id);
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (Stage1SessionToolbar.contains(context)) {
+      return Stage1ToolbarButton(
+        tooltip: translate('Connect') == '连接'
+            ? '断开远程会话'
+            : 'Disconnect remote session',
+        glyph: Stage1ToolbarGlyph.leaveSession,
+        danger: true,
+        onPressed: _disconnect,
+      );
+    }
     return _IconMenuButton(
       assetName: 'assets/close.svg',
-      label: sessionLabel,
       danger: true,
       tooltip: 'Close',
-      onPressed: () async {
-        if (await showConnEndAuditDialogCloseCanceled(ffi: ffi)) {
-          return;
-        }
-        closeConnection(id: id);
-      },
+      onPressed: _disconnect,
       color: _ToolbarTheme.redColor,
       hoverColor: _ToolbarTheme.hoverRedColor,
     );
@@ -3370,7 +3368,6 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
       return Stage1ToolbarButton(
         tooltip: translate(widget.tooltip),
         asset: widget.assetName,
-        glyph: widget.label == null ? null : Stage1ToolbarGlyph.power,
         label: widget.label == '' ? null : widget.label,
         monitor: widget.icon,
         width: widget.width,
