@@ -22,10 +22,13 @@ import '../../common.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../common/shared_state.dart';
+import '../../utils/session_mini_window.dart';
+import '../../utils/builtin_plugin.dart';
 import './popup_menu.dart';
 import '../pages/desktop_home_page.dart' show DesktopHomePage;
 import 'stage1_home_style.dart';
 import 'stage1_quality_options.dart';
+import 'stage1_stream_resolution.dart';
 import 'stage1_session_ui.dart';
 import 'stage1_toolbar_style.dart';
 import './kb_layout_type_chooser.dart';
@@ -443,6 +446,12 @@ class RemoteMenuEntry {
   }
 }
 
+Future<void> toggleCameraMonitor(FFI ffi) async {
+  await bind.sessionToggleOption(
+      sessionId: ffi.sessionId, value: 'show-quality-monitor');
+  await ffi.qualityMonitorModel.checkShowQualityMonitor(ffi.sessionId);
+}
+
 class RemoteToolbar extends StatefulWidget {
   final String id;
   final FFI ffi;
@@ -701,7 +710,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       if (hide.value) {
         return const SizedBox.shrink();
       }
-      if (_stage1 && widget.ffi.connType == ConnType.defaultConn) {
+      if (_stage1 && (widget.ffi.connType == ConnType.defaultConn ||
+          widget.ffi.connType == ConnType.viewCamera)) {
         return Stage1FloatingToolbar(
           collapsed: collapse.value,
           fullscreen: stateGlobal.fullscreen.value,
@@ -949,6 +959,48 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     );
   }
 
+  Future<void> _setDuo(bool? enabled, bool zh) async {
+    final ffi = widget.ffi;
+    final model = ffi.ffiModel;
+    final session = ffi.sessionId;
+    final id = widget.id;
+    if (enabled == null || model.duo.busy) return;
+    if (enabled && (!sessionDuoEnabled || !model.keyboard)) return;
+    if (enabled && ffi.inputModel.relativeMouseMode.value) {
+      showToast(zh ? '请先退出相对鼠标模式' : 'Exit relative mouse mode first');
+      return;
+    }
+    bool current() => mounted && widget.ffi == ffi && ffi.sessionId == session;
+    bool read(String key) => bind.sessionGetToggleOptionSync(sessionId: session, arg: key);
+    var ok = false;
+    try {
+      ok = await model.duo.setEnabled(enabled,
+        read: read,
+        canControl: () => current() && model.keyboard,
+        toggle: (key) async {
+          if (!current()) throw StateError('Session changed');
+          await bind.sessionToggleOption(sessionId: session, value: key);
+          if (!current()) throw StateError('Session changed');
+          model.setViewOnly(id, read(kOptionToggleViewOnly));
+          model.setShowMyCursor(read(kOptionToggleShowMyCursor));
+        },
+      );
+    } catch (e) {
+      debugPrint('Duo mode switch failed: $e');
+    }
+    if (!current()) return;
+    setState(() {});
+    if (!ok) {
+      showToast(zh ? '切换未完成，请检查键鼠菜单中的仅观看状态' : 'Check View Mode in Keyboard Settings');
+    } else if (enabled) {
+      showToast(zh ? '双人模式 · 你指位置，对方操作' : 'Duo mode · You point, your partner controls');
+    } else {
+      showToast(model.viewOnly
+          ? (zh ? '已退出双人模式，保持仅观看' : 'Duo mode off · View only')
+          : (zh ? '已退出双人模式' : 'Duo mode off'));
+    }
+  }
+
   Widget _sessionBar() {
     const edge = _ToolbarEdge.top;
     const axis = Axis.horizontal;
@@ -956,13 +1008,14 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     final id = widget.id;
     final zh = translate('Connect') == '连接';
     final display = bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) != 'Y';
-    final keyboard = bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) != 'Y';
+    final remote = ffi.connType == ConnType.defaultConn;
+    final keyboard = remote && bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) != 'Y';
     final monitor = _MonitorMenu(id: id, ffi: ffi, edge: edge,
         setRemoteState: widget.setRemoteState);
     final privacy = PrivacyModeState.find(id);
     final multiple = (privacy.isEmpty || allowDisplaySwitchInPrivacyMode(pi, privacy.value)) &&
         pi.displaysCount.value > 1;
-    final controls = toolbarControls(context, id, ffi);
+    final controls = remote ? toolbarControls(context, id, ffi) : const <TTextMenu>[];
     // Transfer has no shortcut ID; reuse its token-aware callback, not a new connection path.
     final transfer = controls.where((e) => e.child is Text &&
         (e.child as Text).data == translate('Transfer file')).firstOrNull;
@@ -985,7 +1038,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
           ),
           _DisplayMenu(
             id: id, ffi: ffi, state: widget.state, setFullscreen: _setFullscreen,
-            sessionLabel: _MonitorCycle(id, ffi).label,
+            sessionLabel: _MonitorCycle(id, ffi).toolbarNumber,
             monitor: multiple ? monitor : null,
           ),
         ],
@@ -996,7 +1049,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
           tooltip: translate('Transfer file'), glyph: Stage1ToolbarGlyph.folder,
           onPressed: transfer.onPressed,
         ),
-        if (display || send != null) _IconSubmenuButton(
+        if (remote && (display || send != null)) _IconSubmenuButton(
           tooltip: 'Clipboard', glyph: Stage1ToolbarGlyph.clip,
           panelTitle: clip,
           color: _ToolbarTheme.blueColor, hoverColor: _ToolbarTheme.hoverBlueColor,
@@ -1009,12 +1062,19 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         ),
         if (keyboard) _KeyboardMenu(id: id, ffi: ffi, sessionLabel: ''),
         if (display) ...[
-          _SessionSound(id: id, ffi: ffi),
+          if (remote) _SessionSound(id: id, ffi: ffi),
           ListenableBuilder(listenable: ffi.qualityMonitorModel, builder: (_, __) =>
             Stage1ToolbarButton(
               tooltip: zh ? '性能信息' : translate('Show quality monitor'),
               glyph: Stage1ToolbarGlyph.graph, active: ffi.qualityMonitorModel.show,
-              onPressed: () => ffi.shortcutModel.onTriggered(kShortcutActionToggleQualityMonitor),
+              onPressed: () async {
+                if (remote) {
+                  ffi.shortcutModel.onTriggered(kShortcutActionToggleQualityMonitor);
+                } else {
+                  // Camera sessions do not register desktop keyboard shortcuts.
+                  await toggleCameraMonitor(ffi);
+                }
+              },
             )),
         ],
         _VoiceCallMenu(id: id, ffi: ffi),
@@ -1025,11 +1085,43 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
           ffi: ffi, menuChildrenGetter: (_) => [
             Obx(() => CkbMenuButton(value: pin, ffi: ffi,
                 onChanged: (_) => widget.state.switchPin(), child: Text(translate('Pin Toolbar')))),
+            if (keyboard && isWindows && !isWeb && pi.platform == kPeerPlatformWindows &&
+                versionCmp(pi.version, '1.2.0') >= 0 &&
+                (sessionDuoEnabled || (ffiModel.viewOnly && ffiModel.showMyCursor)))
+              CkbMenuButton(
+                ffi: ffi,
+                value: ffiModel.viewOnly && ffiModel.showMyCursor,
+                onChanged: ffiModel.keyboard || (ffiModel.viewOnly && ffiModel.showMyCursor)
+                    ? (v) => _setDuo(v, zh) : null,
+                child: Text(zh ? '双人模式' : 'Duo mode'),
+              ),
+            if (remote && display && isWindows && !isWeb && !stateGlobal.fullscreen.isTrue &&
+                (sessionMiniEnabled || sessionMiniWindow.active))
+              MenuButton(
+                ffi: ffi,
+                child: Text(sessionMiniWindow.active
+                    ? (zh ? '还原窗口' : 'Restore window')
+                    : (zh ? '桌面小窗' : 'Desktop mini window')),
+                onPressed: () async {
+                  if (!sessionMiniEnabled && !sessionMiniWindow.active) return;
+                  final screens = pi.getCurDisplays();
+                  final aspect = screens.length == 1 && screens.first.height > 0
+                      ? screens.first.width / screens.first.height
+                      : 16 / 9;
+                  try {
+                    await sessionMiniWindow.toggle(
+                        WindowController.fromWindowId(windowId), aspect);
+                    if (mounted) setState(() {});
+                  } catch (_) {
+                    if (mounted) showToast(zh ? '无法调整窗口，请重试。' : 'Could not resize the window. Try again.');
+                  }
+                },
+              ),
             if (stateGlobal.fullscreen.isTrue)
               MenuButton(ffi: ffi, child: Text(translate('Minimize')), onPressed: _minimize),
             _ChatMenu(id: id, ffi: ffi, inPanel: true),
             const _RecordMenu(inPanel: true),
-            if (ffiModel.isPeerAndroid) _MobileActionMenu(ffi: ffi),
+            if (remote && ffiModel.isPeerAndroid) _MobileActionMenu(ffi: ffi),
             _ControlMenu(id: id, ffi: ffi, state: widget.state, inPanel: true),
           ],
         ),
@@ -1123,6 +1215,7 @@ class _MonitorCycle {
   bool get _inRange => _current >= 0 && _current < total;
 
   String get label => _inRange ? '${_current + 1}' : '*';
+  String get toolbarNumber => _inRange && _current > 0 ? label : '';
   String get tooltip => '${translate('Switch display')} ($label/$total)';
 
   void next() {
@@ -1157,6 +1250,14 @@ class _MainMonitorSwitchButton extends StatelessWidget {
     return Obx(() {
       if (cycle.total < 2) return const Offstage();
       final label = cycle.label;
+      if (Stage1SessionToolbar.contains(context)) {
+        return Stage1ToolbarButton(
+          tooltip: cycle.tooltip,
+          glyph: Stage1ToolbarGlyph.switchDisplay,
+          label: label,
+          onPressed: cycle.next,
+        );
+      }
 
       return _IconMenuButton(
         tooltip: cycle.tooltip,
@@ -1215,6 +1316,25 @@ class _MonitorMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (Stage1SessionToolbar.contains(context)) {
+      if (showMonitorsToolbar) {
+        return Obx(() => Stage1DisplayStrip(
+              count: ffi.ffiModel.pi.displays.length,
+              current: CurrentDisplayState.find(id).value,
+              allowAll: supportIndividualWindows,
+              onSelected: (i) => onPressed(i, ffi.ffiModel.pi, true),
+            ));
+      }
+      return _IconSubmenuButton(
+        tooltip: 'Select Monitor',
+        glyph: Stage1ToolbarGlyph.screen,
+        panelTitle: translate('Select Monitor'),
+        ffi: ffi,
+        color: _ToolbarTheme.blueColor,
+        hoverColor: _ToolbarTheme.hoverBlueColor,
+        menuChildrenGetter: (_) => [buildMonitorSubmenuWidget(context, session: true)],
+      );
+    }
     final child = showMonitorsToolbar
         ? buildMultiMonitorMenu(context)
         : Obx(() => buildMonitorMenu(context));
@@ -2544,20 +2664,41 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
     final visible = ffiModel.keyboard &&
         (isVirtualDisplay || resolutions.length > 1) &&
         pi.currentDisplay != kAllDisplayValue;
-    if (!visible) return Offstage();
+    final stream = isWindows && !isWeb &&
+        pi.platformAdditions['stream_short_edge'] == true &&
+        ffi.imageModel.useTextureRender == true;
+    if (!visible && !stream) return const Offstage();
+    final zh = translate('Connect') == '连接';
     final showOriginalBtn =
         ffiModel.isOriginalResolutionSet && !ffiModel.isOriginalResolution;
-    final showFitLocalBtn = !_isRemoteResolutionFitLocal();
-    _setGroupValue();
+    final showFitLocalBtn = visible && !_isRemoteResolutionFitLocal();
+    if (visible) _setGroupValue();
     return _SubmenuButton(
       ffi: widget.ffi,
       menuChildren: <Widget>[
-            _OriginalResolutionMenuButton(context, showOriginalBtn),
-            _FitLocalResolutionMenuButton(context, showFitLocalBtn),
-            _customResolutionMenuButton(context, isVirtualDisplay),
-            _menuDivider(showOriginalBtn, showFitLocalBtn, isVirtualDisplay),
-          ] +
-          _supportedResolutionMenuButtons(),
+        if (stream) Stage1StreamResolution(
+          zh: zh,
+          read: () => bind.sessionGetPeerOption(
+              sessionId: ffi.sessionId, name: 'stream-short-edge'),
+          write: (value) => bind.sessionPeerOption(
+              sessionId: ffi.sessionId, name: 'stream-short-edge', value: '$value'),
+        ),
+        if (visible) ...[
+          if (stream) ...[
+            const Divider(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
+              child: Text(zh ? '桌面分辨率 · 改变对方桌面' : 'Remote desktop resolution',
+                  style: Theme.of(context).textTheme.labelMedium),
+            ),
+          ],
+          _OriginalResolutionMenuButton(context, showOriginalBtn),
+          _FitLocalResolutionMenuButton(context, showFitLocalBtn),
+          _customResolutionMenuButton(context, isVirtualDisplay),
+          _menuDivider(showOriginalBtn, showFitLocalBtn, isVirtualDisplay),
+          ..._supportedResolutionMenuButtons(),
+        ],
+      ],
       child: Text(translate("Resolution")),
     );
   }
@@ -4149,6 +4290,14 @@ class _MinimizedMonitorSwitchButton extends StatelessWidget {
 
     return Obx(() {
       final label = cycle.label;
+      if (Stage1SessionToolbar.contains(context)) {
+        return Stage1ToolbarButton(
+          tooltip: cycle.tooltip,
+          glyph: Stage1ToolbarGlyph.switchDisplay,
+          label: label,
+          onPressed: cycle.next,
+        );
+      }
       if (!mainGetLocalBoolOptionSync(kOptionAllowMonitorSwitchMainToolbar) ||
           !mainGetLocalBoolOptionSync(kOptionAllowMonitorSwitchMinToolbar)) {
         return const Offstage();

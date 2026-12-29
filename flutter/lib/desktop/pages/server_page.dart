@@ -1168,13 +1168,19 @@ class _CmControlPanel extends StatelessWidget {
         bind.mainGetBuildinOption(
                 key: kOptionHideElevateButtonInAcceptWindow) !=
             'Y';
-    final showAccept = model.approveMode != 'password';
+    final primary = visit ? Stage1HomeStyle.primaryButton(context) : null;
+    final showAccept =
+        client.awaitingDeviceApproval || model.approveMode != 'password';
     return Column(
       mainAxisAlignment: MainAxisAlignment.end,
       children: [
+        if (client.awaitingDeviceApproval)
+          Text(translate('Password verified. Allow this connection?')),
         Offstage(
           offstage: !showElevation || !showAccept,
-          child: buildButton(context, color: Colors.green[700], onClick: () {
+          child: buildButton(context,
+              color: visit ? Stage1HomeStyle.hover(context) : Colors.green[700],
+              onClick: () {
             handleAccept(context);
             handleElevate(context);
             windowManager.minimize();
@@ -1182,10 +1188,10 @@ class _CmControlPanel extends StatelessWidget {
               text: 'Accept and Elevate',
               icon: Icon(
                 Icons.security_rounded,
-                color: Colors.white,
+                color: visit ? Stage1HomeStyle.accent(context) : Colors.white,
                 size: 14,
               ),
-              textColor: Colors.white,
+              textColor: visit ? Stage1HomeStyle.accent(context) : Colors.white,
               tooltip: 'accept_and_elevate_btn_tooltip'),
         ),
         Row(
@@ -1197,13 +1203,13 @@ class _CmControlPanel extends StatelessWidget {
                   children: [
                     buildButton(
                       context,
-                      color: MyTheme.accent,
+                      color: primary?.backgroundColor?.resolve({}) ?? MyTheme.accent,
                       onClick: () {
                         handleAccept(context);
                         windowManager.minimize();
                       },
                       text: 'Accept',
-                      textColor: Colors.white,
+                      textColor: primary?.foregroundColor?.resolve({}) ?? Colors.white,
                     ),
                   ],
                 ),
@@ -1211,11 +1217,11 @@ class _CmControlPanel extends StatelessWidget {
             Expanded(
               child: buildButton(
                 context,
-                color: Colors.transparent,
-                border: Border.all(color: Colors.grey),
+                color: visit ? Stage1HomeStyle.surface(context) : Colors.transparent,
+                border: Border.all(color: visit ? Stage1HomeStyle.line(context) : Colors.grey),
                 onClick: handleDisconnect,
                 text: 'Cancel',
-                textColor: null,
+                textColor: visit ? Theme.of(context).colorScheme.onSurface : null,
               ),
             ),
           ],
@@ -1270,7 +1276,8 @@ class _CmControlPanel extends StatelessWidget {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Offstage(offstage: icon == null, child: icon).marginOnly(right: 5),
+            if (icon != null || !visit)
+              Offstage(offstage: icon == null, child: icon).marginOnly(right: 5),
             textWidget,
           ],
         ),

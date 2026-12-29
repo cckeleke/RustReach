@@ -21,6 +21,7 @@ name = "service"
 path = "src/service.rs"
 
 [features]
+perf-diagnostics = []
 inline = []
 use_samplerate = ["samplerate", "libsamplerate-sys"]
 use_rubato = ["rubato"]
@@ -111,6 +112,11 @@ system_shutdown = "4.0"
 qrcode-generator = "4.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webrtc = "0.13"
 winapi = { version = "0.3", features = [
     "winuser",
     "wincrypt",

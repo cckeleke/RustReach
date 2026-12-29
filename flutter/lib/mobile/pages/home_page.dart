@@ -1,10 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/mobile/pages/server_page.dart';
 import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:flutter_hbb/web/settings_page.dart';
-import 'package:get/get.dart';
+import 'package:stage1_settings_ui/stage1_window_ui.dart';
 import '../../common.dart';
-import '../../common/widgets/chat_page.dart';
 import '../../models/platform_model.dart';
 import '../../models/state_model.dart';
 import 'connection_page.dart';
@@ -25,132 +23,119 @@ class HomePage extends StatefulWidget {
 }
 
 class HomePageState extends State<HomePage> {
-  var _selectedIndex = 0;
-  int get selectedIndex => _selectedIndex;
-  final List<PageShape> _pages = [];
-  int _chatPageTabIndex = -1;
-  bool get isChatPageCurrentTab => isAndroid
-      ? _selectedIndex == _chatPageTabIndex
-      : false; // change this when ios have chat page
+  bool get isChatPageCurrentTab => false;
 
-  void refreshPages() {
-    setState(() {
-      initPages();
-    });
-  }
+  void refreshPages() => setState(() {});
 
   @override
-  void initState() {
-    super.initState();
-    initPages();
+  Widget build(BuildContext context) {
+    final settings = SettingsPage();
+    if (bind.isIncomingOnly()) {
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(settings.title),
+          actions: settings.appBarActions,
+        ),
+        body: settings,
+      );
+    }
+    return MobileHomeLayout(
+      brand: displayBrandName,
+      devices: ConnectionPage(appBarActions: const []),
+      settings: settings,
+      settingsTitle: settings.title,
+      settingsActions: settings.appBarActions,
+    );
   }
+}
 
-  void initPages() {
-    _pages.clear();
-    if (!bind.isIncomingOnly()) {
-      _pages.add(ConnectionPage(
-        appBarActions: [],
-      ));
-    }
-    if (isAndroid && !bind.isOutgoingOnly()) {
-      _chatPageTabIndex = _pages.length;
-      _pages.addAll([ChatPage(type: ChatPageType.mobileMain), ServerPage()]);
-    }
-    _pages.add(SettingsPage());
+class MobileHomeLayout extends StatefulWidget {
+  const MobileHomeLayout({
+    super.key,
+    required this.brand,
+    required this.devices,
+    required this.settings,
+    required this.settingsTitle,
+    required this.settingsActions,
+  });
+
+  final String brand;
+  final Widget devices;
+  final Widget settings;
+  final String settingsTitle;
+  final List<Widget> settingsActions;
+
+  @override
+  State<MobileHomeLayout> createState() => _MobileHomeLayoutState();
+}
+
+class _MobileHomeLayoutState extends State<MobileHomeLayout> {
+  bool _inSettings = false;
+
+  void _showSettings(bool value) {
+    FocusScope.of(context).unfocus();
+    setState(() => _inSettings = value);
   }
 
   @override
   Widget build(BuildContext context) {
-    return WillPopScope(
-        onWillPop: () async {
-          if (_selectedIndex != 0) {
-            setState(() {
-              _selectedIndex = 0;
-            });
-          } else {
-            return true;
-          }
-          return false;
-        },
-        child: Scaffold(
-          // backgroundColor: MyTheme.grayBg,
-          appBar: AppBar(
-            centerTitle: true,
-            title: appTitle(),
-            actions: _pages.elementAt(_selectedIndex).appBarActions,
-          ),
-          bottomNavigationBar: BottomNavigationBar(
-            key: navigationBarKey,
-            items: _pages
-                .map((page) =>
-                    BottomNavigationBarItem(icon: page.icon, label: page.title))
-                .toList(),
-            currentIndex: _selectedIndex,
-            type: BottomNavigationBarType.fixed,
-            selectedItemColor: MyTheme.accent, //
-            unselectedItemColor: MyTheme.darkGray,
-            onTap: (index) => setState(() {
-              // close chat overlay when go chat page
-              if (_selectedIndex != index) {
-                _selectedIndex = index;
-                if (isChatPageCurrentTab) {
-                  gFFI.chatModel.hideChatIconOverlay();
-                  gFFI.chatModel.hideChatWindowOverlay();
-                  gFFI.chatModel.mobileClearClientUnread(
-                      gFFI.chatModel.currentKey.connId);
-                }
-              }
-            }),
-          ),
-          body: _pages.elementAt(_selectedIndex),
-        ));
-  }
-
-  Widget appTitle() {
-    final currentUser = gFFI.chatModel.currentUser;
-    final currentKey = gFFI.chatModel.currentKey;
-    if (isChatPageCurrentTab &&
-        currentUser != null &&
-        currentKey.peerId.isNotEmpty) {
-      final connected =
-          gFFI.serverModel.clients.any((e) => e.id == currentKey.connId);
-      return Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Tooltip(
-            message: currentKey.isOut
-                ? translate('Outgoing connection')
-                : translate('Incoming connection'),
-            child: Icon(
-              currentKey.isOut
-                  ? Icons.call_made_rounded
-                  : Icons.call_received_rounded,
-            ),
-          ),
-          Expanded(
-            child: Center(
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    "${currentUser.firstName}   ${currentUser.id}",
+    final canvas = Stage1HomeStyle.canvas(context);
+    return PopScope(
+      canPop: !_inSettings,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _inSettings) _showSettings(false);
+      },
+      child: Scaffold(
+        backgroundColor: canvas,
+        appBar: AppBar(
+          centerTitle: false,
+          automaticallyImplyLeading: false,
+          leading: _inSettings
+              ? BackButton(onPressed: () => _showSettings(false))
+              : null,
+          titleSpacing: _inSettings ? 0 : 20,
+          backgroundColor: canvas,
+          title: _inSettings
+              ? Text(widget.settingsTitle)
+              : Row(
+                  children: [
+                    const Stage1BrandMark(size: 30),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        widget.brand,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -.3,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+          actions: _inSettings
+              ? widget.settingsActions
+              : [
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 8),
+                    child: IconButton(
+                      tooltip: widget.settingsTitle,
+                      onPressed: () => _showSettings(true),
+                      icon: stage1NavIcon(Icons.settings_outlined,
+                          Stage1HomeStyle.accent(context), size: 24),
+                    ),
                   ),
-                  if (connected)
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Color.fromARGB(255, 133, 246, 199)),
-                    ).marginSymmetric(horizontal: 2),
                 ],
-              ),
-            ),
+        ),
+        body: SafeArea(
+          top: false,
+          child: IndexedStack(
+            index: _inSettings ? 1 : 0,
+            children: [widget.devices, widget.settings],
           ),
-        ],
-      );
-    }
-    return Text(bind.mainGetAppNameSync());
+        ),
+      ),
+    );
   }
 }
 
@@ -166,7 +151,7 @@ class WebHomePage extends StatelessWidget {
       // backgroundColor: MyTheme.grayBg,
       appBar: AppBar(
         centerTitle: true,
-        title: Text("${bind.mainGetAppNameSync()} (Preview)"),
+        title: Text("$displayBrandName (Preview)"),
         actions: connectionPage.appBarActions,
       ),
       body: connectionPage,
@@ -249,12 +234,12 @@ class WebHomePage extends StatelessWidget {
       }
     }
     if (id != null) {
-      connect(context, id, 
-        isFileTransfer: isFileTransfer, 
-        isViewCamera: isViewCamera, 
-        isTerminal: isTerminal,
-        loginMethod: loginMethod,
-        password: password);
+      connect(context, id,
+          isFileTransfer: isFileTransfer,
+          isViewCamera: isViewCamera,
+          isTerminal: isTerminal,
+          loginMethod: loginMethod,
+          password: password);
     }
   }
 }

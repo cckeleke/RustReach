@@ -147,6 +147,7 @@ pub struct Client {
     pub block_input: bool,
     pub privacy_mode: bool,
     pub from_switch: bool,
+    pub awaiting_device_approval: bool,
     pub in_voice_call: bool,
     pub incoming_voice_call: bool,
     #[serde(skip)]
@@ -237,6 +238,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
         block_input: bool,
         privacy_mode: bool,
         from_switch: bool,
+        awaiting_device_approval: bool,
         #[cfg(not(any(target_os = "ios")))] tx: mpsc::UnboundedSender<Data>,
     ) {
         let client = Client {
@@ -259,6 +261,7 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             block_input,
             privacy_mode,
             from_switch,
+            awaiting_device_approval,
             #[cfg(not(any(target_os = "ios")))]
             tx,
             in_voice_call: false,
@@ -501,6 +504,8 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
 
         #[cfg(target_os = "windows")]
         let is_authorized = self.cm.is_authorized(self.conn_id);
+        #[cfg(windows)]
+        let drop_targets = crate::platform::explorer_drop::DropTargets::default();
 
         #[cfg(target_os = "windows")]
         let rx_clip_holder;
@@ -562,9 +567,9 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                         }
                         Ok(Some(data)) => {
                             match data {
-                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, peer_id, name, avatar, authorized, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, restart, recording, block_input, privacy_mode, from_switch} => {
+                                Data::Login{id, is_file_transfer, is_view_camera, is_terminal, port_forward, peer_id, name, avatar, authorized, keyboard, clipboard, audio, file, file_transfer_enabled: _file_transfer_enabled, restart, recording, block_input, privacy_mode, from_switch, awaiting_device_approval} => {
                                     log::debug!("conn_id: {}", id);
-                                    self.cm.add_connection(id, is_file_transfer, is_view_camera, is_terminal, port_forward, peer_id, name, avatar, authorized, keyboard, clipboard, audio, file, restart, recording, block_input, privacy_mode, from_switch, self.tx.clone());
+                                    self.cm.add_connection(id, is_file_transfer, is_view_camera, is_terminal, port_forward, peer_id, name, avatar, authorized, keyboard, clipboard, audio, file, restart, recording, block_input, privacy_mode, from_switch, awaiting_device_approval, self.tx.clone());
                                     self.conn_id = id;
                                     #[cfg(target_os = "windows")]
                                     {
@@ -637,6 +642,31 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     self.cm.ui_handler.file_transfer_log(&action, &log);
                                 }
                                 #[cfg(target_os = "windows")]
+                                Data::ExplorerNative(id, x, y, ticket, names) => {
+                                    if self.cm.is_authorized(self.conn_id) && self.file_transfer_enabled {
+                                        let tx = self.tx.clone();
+                                        let targets = drop_targets.clone();
+                                        tokio::task::spawn_blocking(move || {
+                                            let paths = if ticket.is_empty() {
+                                                targets.prepare(x, y)
+                                            } else {
+                                                targets.finish(&ticket, names)
+                                            };
+                                            let _ = tx.send(Data::ExplorerReply(id, false, paths));
+                                        });
+                                    }
+                                }
+                                #[cfg(windows)]
+                                Data::ExplorerQuery(id, x, y, selection) => {
+                                    if self.cm.is_authorized(self.conn_id) && self.file_transfer_enabled {
+                                        let tx = self.tx.clone();
+                                        tokio::task::spawn_blocking(move || {
+                                            let paths = crate::platform::explorer_drop::paths(x, y, selection, false);
+                                            let _ = tx.send(Data::ExplorerReply(id, selection, paths));
+                                        });
+                                    }
+                                }
+                                #[cfg(windows)]
                                 Data::ClipboardFile(_clip) => {
                                     let is_stopping_allowed = _clip.is_beginning_message();
                                     let is_clipboard_enabled = ContextSend::is_enabled();
@@ -926,6 +956,7 @@ pub async fn start_listen<T: InvokeUiCM>(
                 block_input,
                 privacy_mode,
                 from_switch,
+                awaiting_device_approval,
                 ..
             }) => {
                 current_id = id;
@@ -948,6 +979,7 @@ pub async fn start_listen<T: InvokeUiCM>(
                     block_input,
                     privacy_mode,
                     from_switch,
+                    awaiting_device_approval,
                     tx.clone(),
                 );
             }

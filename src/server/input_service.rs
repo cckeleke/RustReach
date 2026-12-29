@@ -1310,7 +1310,17 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     }
 
     #[cfg(windows)]
-    crate::platform::windows::try_change_desktop();
+    {
+        thread_local! {
+            static DESKTOP: std::cell::RefCell<crate::video_timing::Samples> =
+                std::cell::RefCell::new(crate::video_timing::Samples::new("mouse_desktop"));
+        }
+        let start = crate::video_timing::start();
+        crate::platform::windows::try_change_desktop();
+        if start.is_some() {
+            DESKTOP.with(|s| s.borrow_mut().finish(start));
+        }
+    }
     let buttons = evt.mask >> 3;
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
     let mut en = ENIGO.lock().unwrap();
@@ -1355,7 +1365,17 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
             };
             #[cfg(not(target_os = "linux"))]
             let (mx, my) = (evt.x, evt.y);
+            #[cfg(windows)]
+            let start = crate::video_timing::start();
             en.mouse_move_to(mx, my);
+            #[cfg(windows)]
+            if start.is_some() {
+                thread_local! {
+                    static INJECT: std::cell::RefCell<crate::video_timing::Samples> =
+                        std::cell::RefCell::new(crate::video_timing::Samples::new("mouse_inject"));
+                }
+                INJECT.with(|s| s.borrow_mut().finish(start));
+            }
             // Only the uinput point is in the layout space the calibration measures in.
             #[cfg(all(target_os = "linux", feature = "drm"))]
             if uinput {
@@ -1388,8 +1408,10 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
             #[cfg(all(target_os = "linux", feature = "drm"))]
             note_pointer_moved_without_absolute_sample();
             en.mouse_move_relative(dx, dy);
-            // Get actual cursor position after relative movement for tracking
+            // Use this real cursor sample for the position stream as well.
             if let Some((x, y)) = crate::get_cursor_pos() {
+                #[cfg(windows)]
+                update_last_cursor_pos(x, y);
                 *LATEST_PEER_INPUT_CURSOR.lock().unwrap() = Input {
                     conn,
                     time: get_time(),

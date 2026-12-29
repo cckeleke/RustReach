@@ -7,6 +7,8 @@ use std::collections::HashMap;
 pub struct QualityStatus {
     pub speed: Option<String>,
     pub fps: HashMap<usize, i32>,
+    // None for partial (network-only) updates, empty for an idle video tick.
+    pub decode_us: Option<HashMap<usize, u64>>,
     pub delay: Option<i32>,
     pub target_bitrate: Option<i32>,
     pub codec_format: Option<CodecFormat>,

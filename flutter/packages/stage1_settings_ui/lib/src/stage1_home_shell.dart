@@ -3,10 +3,7 @@ import 'package:flutter/material.dart';
 import 'stage1_home_style.dart';
 import 'stage1_nav_icon.dart';
 
-Color _secondary(BuildContext context) =>
-    Theme.of(context).brightness == Brightness.dark
-        ? const Color(0xffbdc6d7)
-        : const Color(0xff626d83);
+Color _secondary(BuildContext context) => Stage1HomeStyle.secondaryText(context);
 
 /// Local ink keeps hover, keyboard focus and press inside the icon's small box.
 class Stage1HomeIconButton extends StatelessWidget {
@@ -15,7 +12,7 @@ class Stage1HomeIconButton extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onPressed,
-    this.size = 18,
+    this.size = Stage1HomeStyle.iconSize,
     this.width = 32,
     this.height = 32,
   });
@@ -27,8 +24,7 @@ class Stage1HomeIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = Stage1HomeStyle.accent(context);
-    final radius = BorderRadius.circular(6);
+    final radius = BorderRadius.circular(Stage1HomeStyle.controlRadius);
     return Tooltip(
       message: tooltip,
       child: Semantics(
@@ -41,9 +37,9 @@ class Stage1HomeIconButton extends StatelessWidget {
             onTap: onPressed,
             borderRadius: radius,
             splashFactory: NoSplash.splashFactory,
-            hoverColor: accent.withOpacity(.10),
-            focusColor: accent.withOpacity(.16),
-            highlightColor: accent.withOpacity(.20),
+            hoverColor: Stage1HomeStyle.hover(context),
+            focusColor: Stage1HomeStyle.focus(context),
+            highlightColor: Stage1HomeStyle.pressed(context),
             child: SizedBox(
                 width: width,
                 height: height,
@@ -264,13 +260,13 @@ class Stage1HomeNav extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final accent = dark ? const Color(0xff9ea6ff) : const Color(0xff5359e9);
+    final accent = Stage1HomeStyle.accent(context);
     final color = selected
         ? accent
         : dark
             ? const Color(0xfff2f4ff)
             : const Color(0xff191f35);
-    final radius = BorderRadius.circular(7);
+    final radius = BorderRadius.circular(Stage1HomeStyle.controlRadius);
     return Tooltip(
       message: label,
       child: Semantics(
@@ -278,16 +274,16 @@ class Stage1HomeNav extends StatelessWidget {
         button: true,
         enabled: onTap != null,
         child: Material(
+          animationDuration: Stage1HomeStyle.duration(context),
           color: selected ? accent.withOpacity(.12) : Colors.transparent,
           borderRadius: radius,
           child: InkWell(
             borderRadius: radius,
             onTap: onTap,
             splashFactory: NoSplash.splashFactory,
-            highlightColor: accent.withOpacity(.14),
-            focusColor: accent.withOpacity(.12),
-            hoverColor:
-                dark ? const Color(0x18a5b4ef) : const Color(0x178395c1),
+            highlightColor: Stage1HomeStyle.pressed(context),
+            focusColor: Stage1HomeStyle.focus(context),
+            hoverColor: Stage1HomeStyle.hover(context),
             child: LayoutBuilder(builder: (context, box) {
               final folded = box.maxWidth < 80;
               return Stack(alignment: Alignment.centerLeft, children: [
@@ -313,7 +309,7 @@ class Stage1HomeNav extends StatelessWidget {
                     children: [
                       stage1NavIcon(icon, color),
                       if (!folded) ...[
-                        const SizedBox(width: 13),
+                        const SizedBox(width: 12),
                         Expanded(
                             child: Text(label,
                                 maxLines: 1,

@@ -3,10 +3,10 @@
 // https://github.com/rust-av/vpx-rs/blob/master/src/decoder.rs
 // https://github.com/chromium/chromium/blob/e7b24573bc2e06fed4749dd6b6abfce67f29052f/media/video/vpx_video_encoder.cc#L522
 
+use base::message_proto::{Chroma, EncodedVideoFrame, EncodedVideoFrames, VideoFrame};
 use hbb_common::anyhow::{anyhow, Context};
 use hbb_common::log;
 use hbb_common::ResultType;
-use base::message_proto::{Chroma, EncodedVideoFrame, EncodedVideoFrames, VideoFrame};
 
 use crate::codec::{base_bitrate, codec_thread_num, EncoderApi};
 use crate::{EncodeInput, EncodeYuvFormat, GoogleImage, Pixfmt, STRIDE_ALIGN};
@@ -48,6 +48,7 @@ pub struct VpxEncoder {
     width: usize,
     height: usize,
     id: VpxVideoCodecId,
+    keyframe_interval: Option<usize>,
     i444: bool,
     yuvfmt: EncodeYuvFormat,
 }
@@ -81,7 +82,7 @@ impl EncoderApi for VpxEncoder {
                 c.rc_undershoot_pct = 95;
                 // When the data buffer falls below this percentage of fullness, a dropped frame is indicated. Set the threshold to zero (0) to disable this feature.
                 // In dynamic scenes, low bitrate gets low fps while high bitrate gets high fps.
-                c.rc_dropframe_thresh = 25;
+                c.rc_dropframe_thresh = if config.quality < 0.1 { 0 } else { 25 };
                 c.g_threads = codec_thread_num(64) as _;
                 c.g_error_resilient = VPX_ERROR_RESILIENT_DEFAULT;
                 // https://developers.google.com/media/vp9/bitrate-modes/
@@ -174,6 +175,7 @@ impl EncoderApi for VpxEncoder {
                     width: config.width as _,
                     height: config.height as _,
                     id: config.codec,
+                    keyframe_interval: config.keyframe_interval,
                     i444,
                     yuvfmt: Self::get_yuvfmt(config.width, config.height, i444),
                 })
@@ -213,6 +215,20 @@ impl EncoderApi for VpxEncoder {
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
         let mut c = unsafe { *self.ctx.config.enc.to_owned() };
+        // VP8 retains its buffer deficit when frame dropping is re-enabled.
+        // Start with a fresh keyframe instead of freezing until it recovers.
+        if self.id == VpxVideoCodecId::VP8 && c.rc_dropframe_thresh == 0 && ratio >= 0.1 {
+            let config = VpxEncoderConfig {
+                width: self.width as _,
+                height: self.height as _,
+                quality: ratio,
+                codec: self.id,
+                keyframe_interval: self.keyframe_interval,
+            };
+            *self = Self::new(crate::codec::EncoderCfg::VPX(config), self.i444)?;
+            return Ok(());
+        }
+        c.rc_dropframe_thresh = if ratio < 0.1 { 0 } else { 25 };
         let (q_min, q_max) = Self::calc_q_values(ratio);
         c.rc_min_quantizer = q_min;
         c.rc_max_quantizer = q_max;
@@ -242,7 +258,12 @@ impl EncoderApi for VpxEncoder {
 }
 
 impl VpxEncoder {
-    pub fn encode<'a>(&'a mut self, pts: i64, data: &[u8], stride_align: usize) -> Result<EncodeFrames<'a>> {
+    pub fn encode<'a>(
+        &'a mut self,
+        pts: i64,
+        data: &[u8],
+        stride_align: usize,
+    ) -> Result<EncodeFrames<'a>> {
         let bpp = if self.i444 { 24 } else { 12 };
         if data.len() < self.width * self.height * bpp / 8 {
             return Err(Error::FailedCall("len not enough".to_string()));
@@ -324,11 +345,15 @@ impl VpxEncoder {
 
     fn bitrate(width: u32, height: u32, ratio: f32) -> u32 {
         let bitrate = base_bitrate(width, height) as f32;
-        (bitrate * ratio) as u32
+        ((bitrate * ratio) as u32).max(1)
     }
 
     #[inline]
     fn calc_q_values(ratio: f32) -> (u32, u32) {
+        // Below the normal adaptive floor, trade detail for frame cadence.
+        if ratio < 0.1 {
+            return (36, 63);
+        }
         let b = (ratio * 100.0) as u32;
         let b = std::cmp::min(b, 200);
         let q_min1 = 36;
@@ -374,6 +399,37 @@ impl VpxEncoder {
             v: img.planes[2] as usize - img.planes[0] as usize,
         }
     }
+}
+
+#[test]
+fn vp8_resumes_after_extreme_low_rate() {
+    let config = VpxEncoderConfig {
+        width: 640,
+        height: 384,
+        quality: 0.02,
+        codec: VpxVideoCodecId::VP8,
+        keyframe_interval: None,
+    };
+    let mut encoder = VpxEncoder::new(crate::codec::EncoderCfg::VPX(config), false).unwrap();
+    let mut frame = vec![128; 640 * 384 * 3 / 2];
+    for i in 0..120 {
+        frame[..640 * 384].fill(36);
+        for row in 96..192 {
+            let x = row * 640 + i * 4;
+            frame[x..x + 96].fill(215);
+        }
+        assert!(encoder
+            .encode((i * 1000 / 120) as _, &frame, STRIDE_ALIGN)
+            .unwrap()
+            .next()
+            .is_some());
+    }
+    encoder.set_quality(0.2).unwrap();
+    assert!(encoder
+        .encode(1000, &frame, STRIDE_ALIGN)
+        .unwrap()
+        .next()
+        .is_some());
 }
 
 impl Drop for VpxEncoder {

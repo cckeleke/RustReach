@@ -133,7 +133,7 @@ class _PeerTabPageState extends State<PeerTabPage>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Obx(() => SizedBox(
-              height: 32,
+              height: isMobile ? 48 : 32,
               child: Container(
                 padding: stateGlobal.isPortrait.isTrue
                     ? EdgeInsets.symmetric(horizontal: 2)
@@ -144,7 +144,8 @@ class _PeerTabPageState extends State<PeerTabPage>
                     Expanded(
                         child: visibleContextMenuListener(
                             _createSwitchBar(context))),
-                    if (stateGlobal.isPortrait.isTrue)
+                    if (stateGlobal.isPortrait.isTrue ||
+                        (isMobile && MediaQuery.sizeOf(context).width < 600))
                       ..._portraitRightActions(context)
                     else
                       ..._landscapeRightActions(context)
@@ -171,7 +172,7 @@ class _PeerTabPageState extends State<PeerTabPage>
                         : zh && current == PeerTabIndex.recent.index
                             ? '最近连接' : model.tabTooltip(current),
                         maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
+                        style: Stage1HomeStyle.sectionTitle(context))),
                 if (recent) ...[
                   if (model.currentTabCachedPeers.isNotEmpty) _createMultiSelection(),
                 ] else
@@ -210,7 +211,7 @@ class _PeerTabPageState extends State<PeerTabPage>
         buildDefaultDragHandles: false,
         onReorder: model.reorder,
         scrollDirection: Axis.horizontal,
-        physics: isWindows
+        physics: isWindows || isMobile
             ? const ClampingScrollPhysics()
             : const NeverScrollableScrollPhysics(),
         children: model.visibleEnabledOrderedIndexs.map((t) {
@@ -243,7 +244,20 @@ class _PeerTabPageState extends State<PeerTabPage>
                               selected: selected,
                               hovered: hover.value,
                             )
-                          : Container(
+                          : isMobile
+                              ? ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(minWidth: 48),
+                                  child: Center(
+                                    child: Stage1HomeTab(
+                                      icon: _windowsCategoryIcons[t],
+                                      label: model.tabTooltip(t),
+                                      selected: selected,
+                                      hovered: hover.value,
+                                    ),
+                                  ),
+                                )
+                              : Container(
                         decoration: (hover.value
                             ? (selected ? decoBorder : deco)
                             : (selected ? decoBorder : null)),
@@ -263,6 +277,12 @@ class _PeerTabPageState extends State<PeerTabPage>
         }).toList());
   }
 
+  Widget _mobileHome() => homePeersView(
+    menuPadding: _menuPadding(),
+    onManage: () => handleTabSelection(PeerTabIndex.fav.index),
+    onRecent: () => handleTabSelection(PeerTabIndex.recent.index),
+  );
+
   Widget _createPeersView() {
     final model = Provider.of<PeerTabModel>(context);
     Widget child;
@@ -272,7 +292,13 @@ class _PeerTabPageState extends State<PeerTabPage>
       ));
     } else {
       if (model.visibleEnabledOrderedIndexs.contains(model.currentTab)) {
-        child = entries[model.currentTab].widget;
+        final combine = isMobile && !model.multiSelectionMode &&
+            model.currentTab == PeerTabIndex.recent.index &&
+            !isOptionFixed(kOptionPeerTabIndex) &&
+            model.visibleEnabledOrderedIndexs.contains(PeerTabIndex.fav.index);
+        child = combine
+            ? _mobileHome()
+            : entries[model.currentTab].widget;
       } else {
         debugPrint("should not happen! currentTab not in visibleIndexs");
         Future.delayed(Duration.zero, () {
@@ -469,7 +495,7 @@ class _PeerTabPageState extends State<PeerTabPage>
         context: context,
         toolTip: translate('Delete'),
         onTap: () {
-          final stage1 = Stage1Workspace.of(context) != null;
+          final stage1 = isMobile || Stage1Workspace.of(context) != null;
           final tab = model.currentTab;
           final peersToRemove = stage1 ? model.selectedPeers.toList() : null;
           final addressBook = stage1 && tab == PeerTabIndex.ab.index

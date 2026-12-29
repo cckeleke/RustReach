@@ -4,3 +4,6 @@
 #include <libyuv/convert_from_argb.h>
 #include <libyuv/rotate.h>
 #include <libyuv/rotate_argb.h>
+#ifdef _WIN32
+#include <libyuv/scale_argb.h>
+#endif

@@ -13,6 +13,7 @@ class Stage1QuickConnect extends StatelessWidget {
     required this.input,
     required this.actions,
     this.home = false,
+    this.mobile = false,
   });
 
   final String title;
@@ -20,6 +21,7 @@ class Stage1QuickConnect extends StatelessWidget {
   final Widget input;
   final Widget actions;
   final bool home;
+  final bool mobile;
 
   static const _minFieldWidth = 200.0;
 
@@ -37,14 +39,7 @@ class Stage1QuickConnect extends StatelessWidget {
   static Widget menu(BuildContext context, Widget child) {
     final theme = Theme.of(context);
     return PopupMenuTheme(
-      data: theme.popupMenuTheme.copyWith(
-        color: Stage1HomeStyle.surface(context),
-        elevation: 5,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: theme.dividerColor.withOpacity(.15)),
-        ),
-      ),
+      data: theme.popupMenuTheme,
       child: TextButtonTheme(
         data: TextButtonThemeData(
           style: TextButton.styleFrom(
@@ -89,6 +84,28 @@ class Stage1QuickConnect extends StatelessWidget {
       ),
       child: LayoutBuilder(builder: (context, constraints) {
         final width = constraints.maxWidth;
+        if (mobile) {
+          return Focus(
+            canRequestFocus: false,
+            child: Builder(builder: (context) {
+              final showHeading = viewport.height >= 480 &&
+                  width >= 190 &&
+                  !Focus.of(context).hasFocus;
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (showHeading) _heading(58, width - 92, 10, dark),
+                    input,
+                    actions,
+                  ],
+                ),
+              );
+            }),
+          );
+        }
         final compact = home ? viewport.width <= 960 : width < 680;
         final inset = ((width - _minFieldWidth) / 2).clamp(0.0, 10.0);
         final padding = home
@@ -343,6 +360,7 @@ Widget stage1ConnectActions(BuildContext context,
                       elevation: 0,
                       backgroundColor: button,
                       foregroundColor: ink,
+                      animationDuration: Stage1HomeStyle.duration(context),
                       visualDensity: VisualDensity.standard,
                       minimumSize: const Size(69, 40),
                       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -397,8 +415,11 @@ Widget stage1ConnectActions(BuildContext context,
               child: Builder(
                 builder: (context) {
                   var offset = Offset(0, 0);
-                  return InkWell(
+                  final trigger = InkWell(
                     key: shell ? const ValueKey('stage1-quick-menu') : null,
+                    hoverColor: shell ? ink.withOpacity(.10) : null,
+                    focusColor: shell ? ink.withOpacity(.17) : null,
+                    highlightColor: shell ? ink.withOpacity(.20) : null,
                     child: shell
                         ? SizedBox.expand(
                             child: Icon(
@@ -418,6 +439,14 @@ Widget stage1ConnectActions(BuildContext context,
                       offset = e.globalPosition;
                     },
                     onTap: () => onMenu(context, offset),
+                  );
+                  if (!shell) return trigger;
+                  return Material(
+                    type: MaterialType.transparency,
+                    clipBehavior: Clip.antiAlias,
+                    borderRadius: const BorderRadius.horizontal(
+                        right: Radius.circular(Stage1HomeStyle.controlRadius)),
+                    child: trigger,
                   );
                 },
               ),

@@ -45,22 +45,23 @@ class Stage1SettingSwitchTile extends StatelessWidget {
       required this.label,
       required this.value,
       required this.onChanged,
-      this.leading});
+      this.leading, this.labelSuffix});
   final String label;
   final bool value;
   final ValueChanged<bool>? onChanged;
-  final Widget? leading;
+  final Widget? leading, labelSuffix;
 
   @override
   Widget build(BuildContext context) => MergeSemantics(
         child: ListTile(
           contentPadding: const EdgeInsets.only(left: 16),
           leading: leading,
-          title: Text(label,
-              style: Theme.of(context)
-                  .textTheme
-                  .bodyMedium
-                  ?.copyWith(fontWeight: FontWeight.w600)),
+          title: Row(children: [
+            Flexible(child: Text(label,
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(fontWeight: FontWeight.w600))),
+            if (labelSuffix != null) ...[const SizedBox(width: 5), labelSuffix!],
+          ]),
           enabled: onChanged != null,
           onTap: onChanged == null ? null : () => onChanged!(!value),
           trailing: ExcludeFocus(

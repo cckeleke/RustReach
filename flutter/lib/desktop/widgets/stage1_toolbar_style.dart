@@ -8,6 +8,7 @@ import 'stage1_session_ui.dart' show Stage1SessionToolbar;
 enum Stage1ToolbarGlyph {
   quality('M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M8 4v4h4V4zM13 10v4h4v-4zM6 16v4h4v-4z'),
   screen('M5 4h14q2 0 2 2v10H3V6q0-2 2-2ZM12 16v4m-5 0h10'),
+  switchDisplay('M3 8V5h14l-3-3m3 3-3 3M21 16v3H7l3 3m-3-3 3-3M3 12h18'),
   folder('M2 7V5q0-1 2-1h6l2 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V7h10'),
   clip('M8 5H5v16h14V5h-3M9 3h6v4H9zM9 12h6m-6 4h5'),
   key('M2 5h20v14H2zM6 9h.2m3.8 0h.2m4 0h.2m3.8 0h.2M6 12h.2m3.8 0h.2m4 0h.2m3.8 0h.2M9 15h6'),
@@ -24,21 +25,18 @@ enum Stage1ToolbarGlyph {
 
   Widget icon(BuildContext context) => SvgPicture.string(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="$path"/></svg>',
-    width: 18, height: 18, colorFilter: ColorFilter.mode(IconTheme.of(context).color!, BlendMode.srcIn),
+    width: Stage1HomeStyle.iconSize, height: Stage1HomeStyle.iconSize, colorFilter: ColorFilter.mode(IconTheme.of(context).color!, BlendMode.srcIn),
   );
 }
 
 /// Local to the expanded bar and its cascading native menus.
 class Stage1ToolbarStyle {
-  static const radius = BorderRadius.all(Radius.circular(11));
+  static const radius = BorderRadius.all(Radius.circular(12));
   static const _shape = RoundedRectangleBorder(
-    borderRadius: BorderRadius.all(Radius.circular(7)),
+    borderRadius: BorderRadius.all(Radius.circular(8)),
   );
 
-  static Color line(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xff373e50)
-          : const Color(0xffe2e6ef);
+  static Color line(BuildContext context) => Stage1HomeStyle.line(context);
 
   static ThemeData theme(BuildContext context) {
     final theme = Theme.of(context);
@@ -57,11 +55,11 @@ class Stage1ToolbarStyle {
         backgroundColor:
             MaterialStatePropertyAll(Stage1HomeStyle.surface(context)),
         surfaceTintColor: const MaterialStatePropertyAll(Colors.transparent),
-        elevation: const MaterialStatePropertyAll(6),
+        elevation: const MaterialStatePropertyAll(4),
         shadowColor: const MaterialStatePropertyAll(Color(0x55202949)),
         side: MaterialStatePropertyAll(BorderSide(color: line(context))),
         shape: const MaterialStatePropertyAll(RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(14)),
+          borderRadius: BorderRadius.all(Radius.circular(8)),
         )),
         visualDensity: VisualDensity.standard,
         padding: const MaterialStatePropertyAll(EdgeInsets.all(6)),
@@ -78,13 +76,10 @@ class Stage1ToolbarStyle {
                 : dark
                     ? const Color(0xfff2f4ff)
                     : const Color(0xff191f35)),
-        overlayColor: MaterialStateProperty.resolveWith((states) =>
-            states.contains(MaterialState.focused) ||
-                    states.contains(MaterialState.pressed)
-                ? accent.withOpacity(.15)
-                : dark
-                    ? const Color(0x18a5b4ef)
-                    : const Color(0x178395c1)),
+        overlayColor: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.pressed) ? accent.withOpacity(.20)
+                : states.contains(WidgetState.focused) ? theme.focusColor
+                : theme.hoverColor),
         shape: const MaterialStatePropertyAll(_shape),
       )),
       dividerTheme:
@@ -101,7 +96,7 @@ class Stage1ToolbarStyle {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final accent = Stage1HomeStyle.accent(context);
-    final muted = dark ? const Color(0xffbdc6d7) : const Color(0xff626d83);
+    final muted = Stage1HomeStyle.secondaryText(context);
     final red = dark ? const Color(0xffff8793) : const Color(0xffdf4051);
     final wash = dark ? const Color(0xff333955) : const Color(0xffe6eaff);
     final foreground = MaterialStateProperty.resolveWith<Color>((states) {
@@ -130,21 +125,20 @@ class Stage1ToolbarStyle {
         }
         if (danger) return red.withOpacity(highlight ? .19 : .09);
         if (active) return wash;
-        if (highlight) return accent.withOpacity(.10);
+        if (states.contains(WidgetState.focused)) return theme.focusColor;
+        if (highlight) return theme.hoverColor;
         return Colors.transparent;
       }),
       overlayColor: MaterialStateProperty.resolveWith((states) =>
           states.contains(MaterialState.pressed)
-              ? (danger ? red : accent).withOpacity(.18)
+              ? (danger ? red : accent).withOpacity(.20)
               : Colors.transparent),
       side: MaterialStateProperty.resolveWith((states) =>
           states.contains(MaterialState.focused)
               ? BorderSide(color: accent.withOpacity(.60))
               : BorderSide.none),
       shape: const MaterialStatePropertyAll(_shape),
-      animationDuration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : Stage1HomeStyle.interaction,
+      animationDuration: Stage1HomeStyle.duration(context),
     );
   }
 }
@@ -278,7 +272,7 @@ class _Stage1ToolbarButtonState extends State<Stage1ToolbarButton> {
                       if (widget.panelTitle != null)
                         Row(children: [
                           const SizedBox(width: 10),
-                          Expanded(child: Text(widget.panelTitle!, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600))),
+                          Expanded(child: Text(widget.panelTitle!, style: Stage1HomeStyle.sectionTitle(context))),
                           SizedBox.square(
                             dimension: 32,
                             child: MenuItemButton(

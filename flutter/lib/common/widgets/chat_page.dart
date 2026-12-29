@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../mobile/pages/home_page.dart';
+import '../../desktop/widgets/stage1_home_style.dart';
 
 enum ChatPageType {
   mobileMain,
@@ -51,7 +52,7 @@ class ChatPage extends StatelessWidget implements PageShape {
                           key.isOut
                               ? Icons.call_made_rounded
                               : Icons.call_received_rounded,
-                          color: MyTheme.accent)
+                          color: (isMobile ? Theme.of(context).colorScheme.primary : MyTheme.accent))
                       .marginOnly(right: 6),
                   Text("${user.firstName}   ${user.id}"),
                   if (connected)
@@ -81,7 +82,9 @@ class ChatPage extends StatelessWidget implements PageShape {
     return ChangeNotifierProvider.value(
       value: chatModel,
       child: Container(
-        color: Theme.of(context).scaffoldBackgroundColor,
+        color: isDesktop && !isWeb
+            ? Stage1HomeStyle.canvas(context)
+            : Theme.of(context).scaffoldBackgroundColor,
         child: Consumer<ChatModel>(
           builder: (context, chatModel, child) {
             final readOnly = type == ChatPageType.mobileMain &&
@@ -98,7 +101,7 @@ class ChatPage extends StatelessWidget implements PageShape {
             return Stack(
               children: [
                 LayoutBuilder(builder: (context, constraints) {
-                  final isStage1WindowsChat = isWindows && !isWeb &&
+                  final brandedChat = isMobile || isWindows && !isWeb &&
                       (type == ChatPageType.desktopCM ||
                           type == ChatPageType.desktopRemote) &&
                       !bind.isIncomingOnly() &&
@@ -107,8 +110,14 @@ class ChatPage extends StatelessWidget implements PageShape {
                   final stage1ChatTheme = Theme.of(context);
                   final stage1OnSurface = stage1ChatTheme
                       .colorScheme.onSurface;
-                  final stage1IncomingBubble = stage1ChatTheme
-                      .colorScheme.surfaceContainerHighest;
+                  final desktopChat = brandedChat && !isMobile;
+                  final accent = brandedChat
+                      ? stage1ChatTheme.colorScheme.primary : MyTheme.accent;
+                  final onAccent = brandedChat
+                      ? stage1ChatTheme.colorScheme.onPrimary : Colors.white;
+                  final stage1IncomingBubble = desktopChat
+                      ? Stage1HomeStyle.surface(context)
+                      : stage1ChatTheme.colorScheme.surfaceContainerHighest;
                   final chat = DashChat(
                     onSend: chatModel.send,
                     currentUser: chatModel.me,
@@ -126,16 +135,18 @@ class ChatPage extends StatelessWidget implements PageShape {
                         isDense: true,
                         hintText: translate('Write a message'),
                         filled: true,
-                        fillColor: isStage1WindowsChat
+                        fillColor: brandedChat
                             ? stage1ChatTheme.colorScheme.surface
                             : Theme.of(context).colorScheme.background,
-                        contentPadding: isStage1WindowsChat
+                        contentPadding: brandedChat
                             ? const EdgeInsets.symmetric(
                                 horizontal: 12,
                                 vertical: 10,
                               )
                             : const EdgeInsets.all(10),
-                        enabledBorder: isStage1WindowsChat
+                        enabledBorder: desktopChat
+                            ? stage1ChatTheme.inputDecorationTheme.enabledBorder
+                            : brandedChat
                             ? OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(10),
                                 borderSide: BorderSide(
@@ -143,18 +154,20 @@ class ChatPage extends StatelessWidget implements PageShape {
                                 ),
                               )
                             : null,
-                        focusedBorder: isStage1WindowsChat
+                        focusedBorder: desktopChat
+                            ? stage1ChatTheme.inputDecorationTheme.focusedBorder
+                            : brandedChat
                             ? OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(10),
                                 borderSide: BorderSide(
-                                  color: MyTheme.accent,
+                                  color: accent,
                                   width: 2,
                                 ),
                               )
                             : null,
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(10.0),
-                          borderSide: isStage1WindowsChat
+                          borderSide: brandedChat
                               ? BorderSide.none
                               : const BorderSide(
                                   width: 1,
@@ -165,7 +178,7 @@ class ChatPage extends StatelessWidget implements PageShape {
                       sendButtonBuilder: (send) => defaultSendButton(
                         padding:
                             EdgeInsets.symmetric(horizontal: 6, vertical: 0),
-                        color: MyTheme.accent,
+                        color: accent,
                         icon: Icons.send_rounded,
                       )(chatModel.isConnManager
                           ? () => chatModel.checkSend(send)
@@ -174,13 +187,15 @@ class ChatPage extends StatelessWidget implements PageShape {
                     messageOptions: MessageOptions(
                       showOtherUsersAvatar: false,
                       showOtherUsersName: false,
-                      textColor: isStage1WindowsChat ? stage1OnSurface : Colors.white,
+                      textColor: brandedChat ? stage1OnSurface : Colors.white,
                       maxWidth: constraints.maxWidth *
-                          (isStage1WindowsChat && constraints.maxWidth < 360
+                          (brandedChat && constraints.maxWidth < 360
                               ? 0.88
                               : 0.7),
                       messageTextBuilder: (message, _, __) {
-                        final isOwnMessage = message.user.id.isBlank!;
+                        final isOwnMessage = desktopChat
+                            ? message.user.id == chatModel.me.id
+                            : message.user.id.isBlank!;
                         return Column(
                           crossAxisAlignment: isOwnMessage
                               ? CrossAxisAlignment.end
@@ -191,8 +206,8 @@ class ChatPage extends StatelessWidget implements PageShape {
                               softWrap: true,
                               style: TextStyle(
                                 color: isOwnMessage
-                                    ? Colors.white
-                                    : (isStage1WindowsChat
+                                    ? onAccent
+                                    : (brandedChat
                                         ? stage1OnSurface
                                         : Colors.white),
                               ),
@@ -201,11 +216,11 @@ class ChatPage extends StatelessWidget implements PageShape {
                               "${message.createdAt.hour}:${message.createdAt.minute.toString().padLeft(2, '0')}",
                               style: TextStyle(
                                 color: isOwnMessage
-                                    ? (isStage1WindowsChat ? Colors.white70 : Colors.white)
-                                    : (isStage1WindowsChat
+                                    ? (desktopChat ? onAccent.withOpacity(.84) : onAccent)
+                                    : (brandedChat
                                         ? stage1OnSurface
                                         : Colors.white),
-                                fontSize: 8,
+                                fontSize: brandedChat ? 11 : 8,
                               ),
                             ).marginOnly(top: 3),
                           ],
@@ -213,15 +228,12 @@ class ChatPage extends StatelessWidget implements PageShape {
                       },
                       messageDecorationBuilder:
                           (message, previousMessage, nextMessage) {
-                        final isOwnMessage = message.user.id.isBlank!;
+                        final isOwnMessage = desktopChat
+                            ? message.user.id == chatModel.me.id
+                            : message.user.id.isBlank!;
                         return defaultMessageDecoration(
-                          color: isStage1WindowsChat
-                              ? (isOwnMessage
-                                  ? MyTheme.accent
-                                  : stage1IncomingBubble)
-                              : (isOwnMessage
-                                  ? MyTheme.accent
-                                  : Colors.blueGrey),
+                          color: isOwnMessage ? accent
+                              : brandedChat ? stage1IncomingBubble : Colors.blueGrey,
                           borderTopLeft: 8,
                           borderTopRight: 8,
                           borderBottomRight: isOwnMessage ? 2 : 8,

@@ -476,18 +476,14 @@ class _ViewCameraPageState extends State<ViewCameraPage>
       paints.add(Positioned(
         left: 16,
         right: 16,
-        // Leave room for the top toolbar and its drag handle on short windows.
-        top: 64,
+        top: 16,
         bottom: 16,
         child: Align(
           alignment: Alignment.bottomLeft,
           child: Stage1SessionQualityMonitor(
             model: _ffi.qualityMonitorModel,
-            onHide: () async {
-              await bind.sessionToggleOption(
-                  sessionId: _ffi.sessionId, value: 'show-quality-monitor');
-              _ffi.qualityMonitorModel.checkShowQualityMonitor(_ffi.sessionId);
-            },
+            movable: true,
+            onHide: () => toggleCameraMonitor(_ffi),
           ),
         ),
       ));

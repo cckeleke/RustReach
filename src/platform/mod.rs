@@ -7,6 +7,8 @@ pub use windows::*;
 
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+pub mod explorer_drop;
 
 #[cfg(windows)]
 pub mod win_device;

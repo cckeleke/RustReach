@@ -77,6 +77,9 @@ pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 
 #[cfg(target_os = "linux")]
 mod linux_terminal;
+#[cfg(windows)]
+mod mouse_queue;
+mod password_cooldown;
 mod trusted_devices;
 
 const FAILURE_IDX_ID_WHITELIST: usize = 2;
@@ -272,6 +275,7 @@ pub struct ConnInner {
 }
 
 struct InputMouse {
+    queued: Option<std::time::Instant>,
     msg: MouseEvent,
     conn_id: i32,
     username: String,
@@ -284,9 +288,9 @@ enum MessageInput {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Mouse(InputMouse),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    Key((KeyEvent, bool)),
+    Key((KeyEvent, bool), Option<std::time::Instant>),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    Pointer((PointerDeviceEvent, i32)),
+    Pointer((PointerDeviceEvent, i32), Option<std::time::Instant>),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     ReleaseKeys,
     BlockOn,
@@ -386,6 +390,10 @@ pub struct Connection<'a> {
     inner: ConnInner,
     display_idx: usize,
     stream: &'a mut Stream,
+    #[cfg(all(windows, feature = "flutter"))]
+    direct_listener: bool,
+    #[cfg(all(windows, feature = "flutter"))]
+    lan_return: Option<crate::lan::LanReturn>,
     server: super::ServerPtrWeak,
     hash: Hash,
     read_jobs: Vec<fs::TransferJob>,
@@ -403,6 +411,8 @@ pub struct Connection<'a> {
     unauthorized_id: Option<UnauthorizedID>,
     require_2fa: Option<totp_rs::TOTP>,
     awaiting_2fa: bool,
+    awaiting_device_approval: bool,
+    device_approval_granted: bool,
     trusted_device: Option<crate::trusted_devices::host::Attempt>,
     keyboard: bool,
     clipboard: bool,
@@ -419,6 +429,8 @@ pub struct Connection<'a> {
         hbb_common::tokio::sync::oneshot::Receiver<ResultType<Option<u32>>>,
     )>,
     control_permissions: Option<ControlPermissions>,
+    #[cfg(all(windows, feature = "perf-diagnostics"))]
+    viewer_stats: Option<crate::video_timing::session::Viewer>,
     last_test_delay: Option<Instant>,
     network_delay: u32,
     lock_after_session_end: bool,
@@ -588,6 +600,8 @@ impl Connection<'_> {
         unauthorized: UnauthorizedID,
     ) -> (Option<Duration>, Option<UnauthorizedID>) {
         let super::ConnectionMeta {
+            #[cfg(all(windows, feature = "flutter"))]
+            direct_listener,
             control_permissions,
             controlled_context,
             is_kcp,
@@ -628,10 +642,16 @@ impl Connection<'_> {
             },
             require_2fa: crate::auth_2fa::get_2fa(None),
             awaiting_2fa: false,
+            awaiting_device_approval: false,
+            device_approval_granted: false,
             trusted_device: None,
             // Defer display enumeration until login succeeds. Monitor login replaces this
             // with the primary index returned with the refreshed display snapshot.
             display_idx: 0,
+            #[cfg(all(windows, feature = "flutter"))]
+            direct_listener,
+            #[cfg(all(windows, feature = "flutter"))]
+            lan_return: None,
             stream,
             server,
             hash,
@@ -659,6 +679,8 @@ impl Connection<'_> {
             #[cfg(windows)]
             privacy_preparation: None,
             control_permissions,
+            #[cfg(all(windows, feature = "perf-diagnostics"))]
+            viewer_stats: None,
             last_test_delay: None,
             network_delay: 0,
             lock_after_session_end: false,
@@ -795,6 +817,8 @@ impl Connection<'_> {
         }
 
         let mut manual_disconnect = false;
+        let mut queue_time = crate::video_timing::Samples::new("send_queue");
+        let mut write_time = crate::video_timing::Samples::new("stream_write");
         loop {
             tokio::select! {
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
@@ -813,9 +837,17 @@ impl Connection<'_> {
                 Some(data) = rx_from_cm.recv() => {
                     match data {
                         ipc::Data::Authorize => {
-                            conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
-                            conn.trusted_device = None;
-                            conn.require_2fa.take();
+                            if conn.awaiting_device_approval {
+                                conn.awaiting_device_approval = false;
+                                conn.device_approval_granted = true;
+                            } else {
+                                if conn.device_approval_policy_enabled() && password::has_valid_password() {
+                                    continue;
+                                }
+                                conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
+                                conn.trusted_device = None;
+                                conn.require_2fa.take();
+                            }
                             if !conn.send_logon_response_and_keep_alive().await {
                                 break;
                             }
@@ -989,6 +1021,18 @@ impl Connection<'_> {
                             allow_err!(conn.stream.send_raw(bytes).await);
                         }
                         #[cfg(target_os = "windows")]
+                        ipc::Data::ExplorerReply(request_id, selection, paths) => {
+                            if conn.explorer_allowed() {
+                                let mut misc = Misc::new();
+                                misc.set_explorer_drop(ExplorerDrop {
+                                    request_id, selection, reply: true, paths, ..Default::default()
+                                });
+                                let mut msg = Message::new();
+                                msg.set_misc(misc);
+                                conn.send(msg).await;
+                            }
+                        }
+                        #[cfg(windows)]
                         ipc::Data::ClipboardFile(clip) => {
                             if !conn.is_remote() {
                                 continue;
@@ -1160,15 +1204,22 @@ impl Connection<'_> {
                     }
                 }
                 Some((instant, value)) = rx_video.recv() => {
+                    let measure = matches!(&value.union, Some(message::Union::VideoFrame(_)))
+                        && crate::video_timing::enabled();
+                    if measure {
+                        queue_time.record(instant.elapsed());
+                    }
                     if !conn.video_ack_required {
                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
                             video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
                         }
                     }
+                    let started = measure.then(std::time::Instant::now);
                     if let Err(err) = conn.stream.send(&value as &Message).await {
                         conn.on_close(&err.to_string(), true).await;
                         break;
                     }
+                    write_time.finish(started);
                 },
                 Some((instant, value)) = rx.recv() => {
                     let latency = instant.elapsed().as_millis() as i64;
@@ -1272,6 +1323,15 @@ impl Connection<'_> {
                     }
                 }
                 _ = second_timer.tick() => {
+                    #[cfg(all(windows, feature = "flutter"))]
+                    if let Some(ready) = conn.lan_return.as_ref().and_then(|v| v.poll()) {
+                        conn.lan_return = None;
+                        if ready {
+                            conn.send_close_reason_no_retry("").await;
+                            conn.on_close("switch sides", false).await;
+                            break;
+                        }
+                    }
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(windows)]
@@ -1301,6 +1361,8 @@ impl Connection<'_> {
                         conn.last_test_delay = Some(Instant::now());
                         let mut msg_out = Message::new();
                         msg_out.set_test_delay(TestDelay{
+                            #[cfg(all(windows, feature = "perf-diagnostics"))]
+                            request_video_stats: conn.is_authed_remote_conn(),
                             last_delay: conn.network_delay,
                             target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
                             ..Default::default()
@@ -1370,6 +1432,12 @@ impl Connection<'_> {
     fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender) {
         let mut block_input_mode = false;
         let mut sent_keys = false;
+        #[cfg(windows)]
+        let mut mouse_queue = mouse_queue::MouseQueue::new();
+        #[cfg(windows)]
+        let mut mouse_handle = crate::video_timing::Samples::new("mouse_handle");
+        let mut pointer_wait = crate::video_timing::Samples::new("pointer_queue");
+        let mut key_wait = crate::video_timing::Samples::new("key_queue");
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             rdev::set_mouse_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
@@ -1378,9 +1446,17 @@ impl Connection<'_> {
         #[cfg(target_os = "macos")]
         reset_input_ondisconn();
         loop {
-            match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
+            let timeout = std::time::Duration::from_millis(500);
+            #[cfg(windows)]
+            let received = mouse_queue.recv(&receiver, timeout);
+            #[cfg(not(windows))]
+            let received = receiver.recv_timeout(timeout);
+            match received {
                 Ok(v) => match v {
                     MessageInput::Mouse(mouse_input) => {
+                        pointer_wait.finish(mouse_input.queued);
+                        #[cfg(windows)]
+                        let started = crate::video_timing::start();
                         handle_mouse(
                             &mouse_input.msg,
                             mouse_input.conn_id,
@@ -1389,8 +1465,11 @@ impl Connection<'_> {
                             mouse_input.simulate,
                             mouse_input.show_cursor,
                         );
+                        #[cfg(windows)]
+                        mouse_handle.finish(started);
                     }
-                    MessageInput::Key((mut msg, press)) => {
+                    MessageInput::Key((mut msg, press), queued) => {
+                        key_wait.finish(queued);
                         sent_keys = true;
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
@@ -1404,7 +1483,8 @@ impl Connection<'_> {
                             handle_key(&msg);
                         }
                     }
-                    MessageInput::Pointer((msg, id)) => {
+                    MessageInput::Pointer((msg, id), queued) => {
+                        pointer_wait.finish(queued);
                         handle_pointer(&msg, id);
                     }
                     MessageInput::ReleaseKeys => release_pressed_keys(),
@@ -1980,7 +2060,10 @@ impl Connection<'_> {
         if self.authorized {
             return true;
         }
-        if self.require_2fa.is_some() && !self.is_recent_session(true) && !self.from_switch {
+        if self.require_2fa.is_some()
+            && (self.requires_local_device_approval() || !self.is_recent_session(true))
+            && !self.from_switch
+        {
             self.require_2fa.as_ref().map(|totp| {
                 let bot = crate::auth_2fa::TelegramBot::get();
                 let bot = match bot {
@@ -2017,6 +2100,17 @@ impl Connection<'_> {
         // The later check also covers revocation while connection setup awaits.
         if !self.check_trusted_device().await {
             return false;
+        }
+        if self.requires_local_device_approval()
+            && self.conn_audit_two_factor != ConnAuditTwoFactor::TrustedDevice
+            && !self.device_approval_granted
+        {
+            self.awaiting_device_approval = true;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            self.try_start_cm_ipc();
+            self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
+                .await;
+            return true;
         }
         if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await {
             return keep_alive;
@@ -2059,6 +2153,10 @@ impl Connection<'_> {
             self.tx_from_authed.clone(),
             self.lr.clone(),
         ));
+        #[cfg(all(windows, feature = "flutter", feature = "vram"))]
+        if self.direct_listener && crate::lan::lan_switch_ip(&self.ip).is_some() {
+            video_service::VIDEO_QOS.lock().unwrap().mark_lan_viewer(self.inner.id());
+        }
         self.session_last_recv_time = SESSIONS
             .lock()
             .unwrap()
@@ -2108,6 +2206,8 @@ impl Connection<'_> {
         }
         #[cfg(target_os = "windows")]
         {
+            platform_additions.insert("stream_short_edge".into(), json!(true));
+            platform_additions.insert("viewer_minimized".into(), json!(true));
             platform_additions.insert(
                 "is_installed".into(),
                 json!(crate::platform::is_installed()),
@@ -2229,6 +2329,8 @@ impl Connection<'_> {
         pi.username = username;
         pi.sas_enabled = sas_enabled;
         pi.features = Some(Features {
+            explorer_drop: cfg!(all(windows, feature = "flutter"))
+                && (self.is_remote() || self.file_transfer.is_some()),
             privacy_mode: privacy_mode::is_privacy_mode_supported(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal,
@@ -2503,6 +2605,14 @@ impl Connection<'_> {
         self.keyboard && !self.disable_keyboard
     }
 
+    #[cfg(windows)]
+    fn explorer_allowed(&self) -> bool {
+        self.is_authed_remote_conn()
+            && self.peer_keyboard_enabled()
+            && self.file_transfer_enabled()
+            && crate::get_builtin_option(keys::OPTION_ONE_WAY_FILE_TRANSFER) != "Y"
+    }
+
     fn clipboard_enabled(&self) -> bool {
         self.clipboard && !self.disable_clipboard
     }
@@ -2530,7 +2640,32 @@ impl Connection<'_> {
             && crate::get_builtin_option(keys::OPTION_ONE_WAY_FILE_TRANSFER) != "Y"
     }
 
+    fn device_approval_policy_enabled(&self) -> bool {
+        cfg!(all(
+            feature = "flutter",
+            not(any(target_os = "android", target_os = "ios"))
+        ))
+            && !self.from_switch
+            && password::approve_mode() != ApproveMode::Click
+            && Config::get_bool_option(keys::OPTION_ALLOW_APPROVE_NEW_DEVICES)
+    }
+
+    fn requires_local_device_approval(&self) -> bool {
+        self.device_approval_policy_enabled()
+            && matches!(
+                self.conn_audit_primary_auth,
+                ConnAuditPrimaryAuth::PermanentPassword | ConnAuditPrimaryAuth::TemporaryPassword
+            )
+    }
+
     fn try_start_cm(&mut self, peer_id: String, name: String, authorized: bool) {
+        if !authorized
+            && !self.awaiting_device_approval
+            && self.device_approval_policy_enabled()
+            && password::has_valid_password()
+        {
+            return;
+        }
         self.send_to_cm(ipc::Data::Login {
             id: self.inner.id(),
             is_file_transfer: self.file_transfer.is_some(),
@@ -2551,6 +2686,7 @@ impl Connection<'_> {
             block_input: self.block_input,
             privacy_mode: self.privacy_mode,
             from_switch: self.from_switch,
+            awaiting_device_approval: self.awaiting_device_approval,
         });
     }
 
@@ -2633,6 +2769,7 @@ impl Connection<'_> {
     ) {
         self.tx_input
             .send(MessageInput::Mouse(InputMouse {
+                queued: crate::video_timing::start(),
                 msg,
                 conn_id,
                 username,
@@ -2647,7 +2784,7 @@ impl Connection<'_> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn input_pointer(&self, msg: PointerDeviceEvent, conn_id: i32) {
         self.tx_input
-            .send(MessageInput::Pointer((msg, conn_id)))
+            .send(MessageInput::Pointer((msg, conn_id), crate::video_timing::start()))
             .ok();
     }
 
@@ -2656,7 +2793,9 @@ impl Connection<'_> {
     fn input_key(&self, msg: KeyEvent, press: bool) {
         // to-do: if is the legacy mode, and the key is function key "LockScreen".
         // Switch to the primary display.
-        self.tx_input.send(MessageInput::Key((msg, press))).ok();
+        self.tx_input
+            .send(MessageInput::Key((msg, press), crate::video_timing::start()))
+            .ok();
     }
 
     // Auto Login: the password and Return the client would otherwise type itself, typed only if a
@@ -2931,7 +3070,13 @@ impl Connection<'_> {
         }
     }
 
+    fn clear_device_approval(&mut self) {
+        self.awaiting_device_approval = false;
+        self.device_approval_granted = false;
+    }
+
     fn reset_session_scope_for_login(&mut self) {
+        self.clear_device_approval();
         self.file_transfer = None;
         self.view_camera = false;
         self.terminal = false;
@@ -3082,6 +3227,9 @@ impl Connection<'_> {
         }
         // After handling CloseReason messages, proceed to process other message types
         if let Some(message::Union::LoginRequest(lr)) = msg.union {
+            if self.awaiting_device_approval {
+                return true;
+            }
             if !self.check_login_scope(&lr).await {
                 return false;
             }
@@ -3241,6 +3389,11 @@ impl Connection<'_> {
                 }
                 self.try_start_cm(lr.my_id.clone(), lr.my_name.clone(), self.authorized);
             } else if lr.password.is_empty() {
+                if self.device_approval_policy_enabled() && password::has_valid_password() {
+                    self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_EMPTY)
+                        .await;
+                    return true;
+                }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
                     if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await
@@ -3320,6 +3473,14 @@ impl Connection<'_> {
                         .unwrap()
                         .user_network_delay(self.inner.id(), new_delay);
                     self.network_delay = new_delay;
+                    #[cfg(all(windows, feature = "perf-diagnostics"))]
+                    if self.is_authed_remote_conn() {
+                        if let Some(stats) = t.video_stats.as_ref() {
+                            let rate = video_service::VIDEO_QOS.lock().unwrap().bitrate();
+                            self.viewer_stats.get_or_insert_with(Default::default)
+                                .receive(stats, new_delay, rate);
+                        }
+                    }
                 }
             }
         } else if let Some(message::Union::SwitchSidesResponse(_s)) = msg.union {
@@ -4107,6 +4268,22 @@ impl Connection<'_> {
                             self.toggle_privacy_mode(t).await;
                         }
                     }
+                    #[cfg(windows)]
+                    Some(misc::Union::ExplorerDrop(q)) => {
+                        if self.explorer_allowed() && !q.reply && q.request_id != 0 {
+                            if q.native_target && !q.selection {
+                                let prepare = q.finish_ticket.is_empty() && q.paths.is_empty();
+                                let finish = q.finish_ticket.len() == 36 && (1..=64).contains(&q.paths.len())
+                                    && q.paths.iter().all(|p| p.len() <= 1020);
+                                if prepare || finish {
+                                    self.send_to_cm(ipc::Data::ExplorerNative(
+                                        q.request_id, q.x, q.y, q.finish_ticket, q.paths));
+                                }
+                            } else if q.paths.is_empty() && q.finish_ticket.is_empty() {
+                                self.send_to_cm(ipc::Data::ExplorerQuery(q.request_id, q.x, q.y, q.selection));
+                            }
+                        }
+                    }
                     Some(misc::Union::ChatMessage(c)) => {
                         self.send_to_cm(ipc::Data::ChatMessage { text: c.text });
                         self.chat_unanswered = true;
@@ -4185,6 +4362,18 @@ impl Connection<'_> {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::SwitchSidesRequest(s)) => {
                         if let Ok(uuid) = uuid::Uuid::from_slice(&s.uuid.to_vec()[..]) {
+                            #[cfg(windows)]
+                            if self.direct_listener && crate::lan::lan_switch_ip(&self.lr.username).is_some() {
+                                let Some(remote) = crate::lan::lan_switch_ip(&self.ip) else { return true };
+                                if !self.is_authed_remote_conn() || !self.peer_keyboard_enabled()
+                                    || config::is_incoming_only() || self.stream.is_secured()
+                                    || self.lan_return.is_some()
+                                {
+                                    return true;
+                                }
+                                self.lan_return = crate::lan::start_lan_switch(remote, self.stream.local_addr()).await;
+                                return true;
+                            }
                             if crate::server::insert_pending_switch_sides_uuid(
                                 self.lr.my_id.clone(),
                                 uuid.clone(),
@@ -4217,6 +4406,11 @@ impl Connection<'_> {
                         .lock()
                         .unwrap()
                         .user_auto_adjust_fps(self.inner.id(), fps),
+                    #[cfg(windows)]
+                    Some(misc::Union::ViewerMinimized(hidden)) if self.is_authed_remote_conn() => {
+                        video_service::VIDEO_QOS.lock().unwrap()
+                            .user_minimized(self.inner.id(), hidden);
+                    }
                     Some(misc::Union::ClientRecordStatus(status)) => video_service::VIDEO_QOS
                         .lock()
                         .unwrap()
@@ -4670,14 +4864,17 @@ impl Connection<'_> {
             let mut m = map_mutex.lock().unwrap();
             for key in [p64, p56, p48] {
                 let cur = m.get(&key).copied().unwrap_or((0, 0, 0));
+                let cur = password_cooldown::expire_if_needed(cur, time, i);
                 m.insert(key, Self::bump_failure_entry(cur, time));
             }
             let current_ip = m.get(&self.ip).copied().unwrap_or((0, 0, 0));
+            let current_ip = password_cooldown::expire_if_needed(current_ip, time, i);
             m.insert(self.ip.clone(), Self::bump_failure_entry(current_ip, time));
         } else {
             // Re-read the full IP bucket in case another failed attempt updated it.
             let mut m = map_mutex.lock().unwrap();
             let current_ip = m.get(&self.ip).copied().unwrap_or((0, 0, 0));
+            let current_ip = password_cooldown::expire_if_needed(current_ip, time, i);
             m.insert(self.ip.clone(), Self::bump_failure_entry(current_ip, time));
         }
     }
@@ -4696,8 +4893,11 @@ impl Connection<'_> {
             .get(prefix)
             .copied()
             .unwrap_or((0, 0, 0));
+        let password_cooldown = i == 0 && password_cooldown::blocked(failure_prefix, time);
 
-        if failure_prefix.2 > thresh {
+        if (failure_prefix.2 > thresh && !password_cooldown::expired(failure_prefix, time, i))
+            || (password_cooldown && failure_prefix.2 >= 15)
+        {
             self.send_login_error(format!(
                 "Too many wrong attempts for IPv6 prefix /{}",
                 prefix_num
@@ -4783,7 +4983,8 @@ impl Connection<'_> {
             .copied()
             .unwrap_or((0, 0, 0));
 
-        let res = if failure.2 > 30 {
+        let password_cooldown = i == 0 && password_cooldown::blocked(failure, time);
+        let res = if (i != 0 && failure.2 > 30) || (password_cooldown && failure.2 >= 15) {
             self.send_login_error("Too many wrong attempts").await;
             self.post_alarm_audit(
                 AlarmAuditType::ExceedThirtyAttempts,
@@ -4794,8 +4995,13 @@ impl Connection<'_> {
                 }),
             );
             false
-        } else if time == failure.0 && failure.1 > 6 {
-            self.send_login_error("Please try 1 minute later").await;
+        } else if (i != 0 && time == failure.0 && failure.1 > 6) || password_cooldown {
+            let error = if password_cooldown {
+                "Too many wrong attempts"
+            } else {
+                "Please try 1 minute later"
+            };
+            self.send_login_error(error).await;
             self.post_alarm_audit(
                 AlarmAuditType::SixAttemptsWithinOneMinute,
                 json!({
@@ -5174,6 +5380,11 @@ impl Connection<'_> {
                     .unwrap()
                     .user_image_quality(self.inner.id(), image_quality);
             }
+        }
+        #[cfg(windows)]
+        if o.stream_short_edge != 0 && self.is_authed_remote_conn() {
+            video_service::VIDEO_QOS.lock().unwrap()
+                .user_stream_edge(self.inner.id(), o.stream_short_edge);
         }
         if o.custom_fps > 0 {
             video_service::VIDEO_QOS
@@ -6308,6 +6519,7 @@ impl Connection<'_> {
             && option.image_quality.enum_value() == Ok(ImageQuality::NotSet)
             && option.custom_image_quality == 0
             && option.custom_fps == 0
+            && option.stream_short_edge == 0
             && Self::is_bool_option_not_set(option.lock_after_session_end)
             && Self::is_bool_option_not_set(option.show_remote_cursor)
             && Self::is_bool_option_not_set(option.privacy_mode)
@@ -6451,7 +6663,8 @@ impl Connection<'_> {
     }
 
     fn option_has_non_view_camera_login_field(option: &OptionMessage) -> bool {
-        !(Self::is_bool_option_not_set(option.lock_after_session_end)
+        !(option.stream_short_edge == 0
+            && Self::is_bool_option_not_set(option.lock_after_session_end)
             && Self::is_bool_option_not_set(option.show_remote_cursor)
             && Self::is_bool_option_not_set(option.privacy_mode)
             && Self::is_bool_option_not_set(option.block_input)
@@ -6469,6 +6682,7 @@ impl Connection<'_> {
         option.image_quality.enum_value() != Ok(ImageQuality::NotSet)
             || option.custom_image_quality != 0
             || option.custom_fps != 0
+            || option.stream_short_edge != 0
             || option.supported_decoding.is_some()
             || !Self::is_bool_option_not_set(option.lock_after_session_end)
             || !Self::is_bool_option_not_set(option.show_remote_cursor)
@@ -8265,6 +8479,24 @@ mod test {
         for (conn_type, messages) in cases {
             assert_scopes(conn_type, messages);
         }
+    }
+
+    #[test]
+    fn minimized_hint_is_remote_only() {
+        let msg = misc_msg(|m| m.set_viewer_minimized(true));
+        assert!(Connection::authorized_message_scope_violation(AuthConnType::Remote, &msg).is_none());
+        for scope in [AuthConnType::ViewCamera, AuthConnType::Terminal,
+                      AuthConnType::PortForward, AuthConnType::FileTransfer] {
+            assert!(Connection::authorized_message_scope_violation(scope, &msg).is_some());
+        }
+    }
+
+    #[test]
+    fn stream_edge_is_remote_only() {
+        let option = OptionMessage { stream_short_edge: 720, ..Default::default() };
+        assert!(!Connection::is_view_camera_scoped_option(&option));
+        assert!(!Connection::is_terminal_scoped_option(&option));
+        assert!(Connection::scoped_view_camera_option(&option).0.is_none());
     }
 
     #[test]

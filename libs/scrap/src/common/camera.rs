@@ -269,33 +269,31 @@ impl TraitCapturer for CameraCapturer {
             }
         }
         match self.camera.frame() {
-            Ok(buffer) => {
-                match buffer.decode_image::<RgbAFormat>() {
-                    Ok(decoded) => {
-                        self.data = decoded.as_raw().to_vec();
-                        crate::would_block_if_equal(&mut self.last_data, &self.data)?;
-                        cfg_if::cfg_if! {
-                            if #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] {
-                                Ok(Frame::PixelBuffer(PixelBuffer::new(
-                                    &self.data,
-                                    Pixfmt::RGBA,
-                                    decoded.width() as usize,
-                                    decoded.height() as usize,
-                                )))
-                            } else {
-                                Err(io::Error::new(
-                                    io::ErrorKind::Other,
-                                    format!("Camera is not supported on this platform yet"),
-                                ))
-                            }
+            Ok(buffer) => match buffer.decode_image::<RgbAFormat>() {
+                Ok(decoded) => {
+                    self.data = decoded.as_raw().to_vec();
+                    crate::would_block_if_equal(&mut self.last_data, &self.data)?;
+                    cfg_if::cfg_if! {
+                        if #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] {
+                            Ok(Frame::PixelBuffer(PixelBuffer::new(
+                                &self.data,
+                                Pixfmt::RGBA,
+                                decoded.width() as usize,
+                                decoded.height() as usize,
+                            )))
+                        } else {
+                            Err(io::Error::new(
+                                io::ErrorKind::Other,
+                                format!("Camera is not supported on this platform yet"),
+                            ))
                         }
                     }
-                    Err(e) => Err(io::Error::new(
-                        io::ErrorKind::Other,
-                        format!("Camera frame decode error: {}", e),
-                    )),
                 }
-            }
+                Err(e) => Err(io::Error::new(
+                    io::ErrorKind::Other,
+                    format!("Camera frame decode error: {}", e),
+                )),
+            },
             Err(e) => Err(io::Error::new(
                 io::ErrorKind::Other,
                 format!("Camera frame error: {}", e),

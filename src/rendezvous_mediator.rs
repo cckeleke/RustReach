@@ -312,6 +312,7 @@ impl RendezvousMediator {
         log::info!("server restart");
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub async fn start_all() {
         crate::test_nat_type();
         if config::is_outgoing_only() {
@@ -335,7 +336,9 @@ impl RendezvousMediator {
         });
         #[cfg(target_os = "android")]
         let start_lan_listening = true;
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(windows)]
+        let start_lan_listening = true;
+        #[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
         let start_lan_listening = crate::platform::is_installed();
         if start_lan_listening {
             std::thread::spawn(move || {
@@ -1462,7 +1465,11 @@ async fn direct_server(server: ServerPtr) {
                             hbb_common::Stream::from(stream, local_addr),
                             addr,
                             false,
-                            ConnectionMeta::default(), // Direct connections don't have server-side user context.
+                            ConnectionMeta {
+                                #[cfg(all(windows, feature = "flutter"))]
+                                direct_listener: true,
+                                ..Default::default()
+                            },
                         )
                         .await
                     );

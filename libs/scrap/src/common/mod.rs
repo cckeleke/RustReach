@@ -40,6 +40,10 @@ cfg_if! {
 
 pub mod codec;
 pub mod convert;
+#[cfg(windows)]
+mod stream_scale;
+#[cfg(windows)]
+pub use stream_scale::stream_size;
 #[cfg(feature = "hwcodec")]
 pub mod hwcodec;
 #[cfg(feature = "mediacodec")]
@@ -144,6 +148,13 @@ pub trait TraitCapturer {
 
     #[cfg(feature = "vram")]
     fn set_output_texture(&mut self, texture: bool);
+
+    // Only after scaling into an independent texture. Other backends keep
+    // their ordinary frame lifetime and have nothing to release here.
+    #[cfg(all(windows, feature = "vram"))]
+    fn release_scaled_source(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

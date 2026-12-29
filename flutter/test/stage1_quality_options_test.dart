@@ -140,14 +140,15 @@ void main() {
     for (final label in ['流畅', '均衡', '高清', '自定义']) {
       expect(find.text(label), findsOneWidget);
     }
-    expect(find.byType(Slider), findsNothing);
+    expect(find.byType(Slider), findsOneWidget);
+    expect(binding.writes, isEmpty);
     await tester.tap(find.text('自定义'));
     await tester.pumpAndSettle();
     expect(dismissed, 0);
     expect(find.byType(Dialog), findsNothing);
     expect(find.text('75%'), findsOneWidget);
     expect(find.text('65 FPS'), findsOneWidget);
-    expect(binding.writes, ['custom', 75, '65']);
+    expect(binding.writes, ['custom', 75]);
     final sliders = find.byType(Slider);
     expect(tester.widget<Slider>(sliders.first).max, kMaxQuality);
     expect(tester.widget<Slider>(sliders.last).max, kMaxFps);
@@ -172,6 +173,108 @@ void main() {
     ffi.shortcutModel.onTriggered(kShortcutActionImageQualityBest);
     await tester.pumpAndSettle();
     expect(binding.writes.last, kRemoteImageQualityBest);
+  });
+
+  for (final preset in ['low', 'balanced', 'best']) {
+    testWidgets('FPS only keeps $preset with a saved 1% bitrate',
+        (tester) async {
+      binding
+        ..preset = preset
+        ..quality = 1
+        ..fps = '30';
+      await open(tester);
+      expect(find.text('30 FPS'), findsOneWidget);
+      expect(find.text('1%'), findsNothing);
+      expect(binding.writes, isEmpty);
+      final slider = tester.widget<Slider>(find.byType(Slider));
+      slider.onChanged!(45);
+      slider.onChangeEnd!(45);
+      await tester.pumpAndSettle();
+      expect(binding.writes, ['45']);
+      expect(binding.preset, preset);
+      expect(binding.quality, 1);
+      expect(find.text('45 FPS'), findsOneWidget);
+      await tester.tap(find.text('高清'));
+      await tester.pumpAndSettle();
+      expect(binding.writes, ['45', kRemoteImageQualityBest]);
+      expect(binding.fps, '45');
+    });
+  }
+
+  testWidgets('touch moves thumb and label before release, then commits once',
+      (tester) async {
+    binding
+      ..preset = 'custom'
+      ..quality = 50
+      ..fps = '30';
+    await open(tester);
+    final sliders = find.byType(Slider);
+    for (var i = 0; i < 2; i++) {
+      final slider = sliders.at(i);
+      final before = tester.widget<Slider>(slider).value;
+      final gesture = await tester.startGesture(tester.getCenter(slider));
+      await gesture.moveBy(const Offset(55, 0));
+      await tester.pump();
+      final current = tester.widget<Slider>(slider);
+      expect(current.divisions, isNull);
+      expect(current.value, greaterThan(before));
+      expect(find.text('${current.value.round()}${i == 0 ? '%' : ' FPS'}'), findsOneWidget);
+      if (i == 1) expect(current.value % 5, 0);
+      expect(binding.writes.length, i);
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(binding.writes.length, i + 1);
+    }
+  });
+
+  testWidgets('custom sliders write only their own target', (tester) async {
+    binding
+      ..preset = 'custom'
+      ..quality = 1
+      ..fps = '45';
+    await open(tester);
+    final sliders = find.byType(Slider);
+    tester.widget<Slider>(sliders.last).onChangeEnd!(60);
+    await tester.pumpAndSettle();
+    expect(binding.writes, ['60']);
+    tester.widget<Slider>(sliders.first).onChangeEnd!(50);
+    await tester.pumpAndSettle();
+    expect(binding.writes, ['60', 50]);
+  });
+
+  testWidgets('legacy custom bitrate opens at five percent', (tester) async {
+    binding
+      ..preset = 'custom'
+      ..quality = 1;
+    await open(tester);
+    expect(find.text('5%'), findsOneWidget);
+    expect(binding.writes, isEmpty);
+  });
+
+  testWidgets('five percent survives reopening without reducing the FPS target',
+      (tester) async {
+    binding
+      ..preset = 'custom'
+      ..quality = 10
+      ..fps = '120';
+    await open(tester);
+    expect(find.text('10%'), findsOneWidget);
+    expect(binding.writes, isEmpty);
+    final slider = find.byType(Slider).first;
+    expect(tester.widget<Slider>(slider).min, 5);
+    expect(tester.widget<Slider>(slider).divisions, isNull);
+    await tester.drag(slider, const Offset(-350, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('5%'), findsOneWidget);
+    expect(binding.quality, 5);
+    expect(binding.fps, '120');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    binding.writes.clear();
+    await open(tester);
+    expect(find.text('5%'), findsOneWidget);
+    expect(find.text('120 FPS'), findsOneWidget);
+    expect(binding.writes, isEmpty);
   });
 
   testWidgets('public direct retains saved extended range without writes',
@@ -205,7 +308,7 @@ void main() {
       expect(find.byType(Checkbox), findsNothing);
       expect(find.byType(Slider), findsNWidgets(allowFps ? 2 : 1));
       expect(find.text('50%'), findsOneWidget);
-      expect(binding.writes, ['custom', 50, if (allowFps) '65']);
+      expect(binding.writes, ['custom', 50]);
     });
   }
 }

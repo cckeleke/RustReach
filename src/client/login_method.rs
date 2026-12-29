@@ -37,6 +37,24 @@ mod tests {
         tokio, Stream,
     };
 
+    #[cfg(windows)]
+    #[test]
+    fn lan_return_marker_never_becomes_a_switch_grant() {
+        let key = uuid::Uuid::new_v4().to_string();
+        for (id, method, tracked) in [
+            ("192.168.1.2", "request-approval", true),
+            ("192.168.1.2", "", false),
+            ("123456", "request-approval", false),
+        ] {
+            let mut lc = client::LoginConfigHandler::default();
+            lc.initialize(id.into(), ConnType::DEFAULT_CONN, Some(format!("lan-return-{key}")),
+                false, None, None, None, method);
+            assert!(lc.switch_uuid.is_none());
+            assert_eq!(lc.lan_return_key.as_ref(), tracked.then_some(&key));
+            assert_eq!(lc.skips_saved_password(), !method.is_empty());
+        }
+    }
+
     async fn connection() -> (Stream, Stream) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

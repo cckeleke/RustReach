@@ -14,6 +14,8 @@ class Peer {
   String platform;
   String alias;
   List<dynamic> tags;
+  // Transient scan hint only. Never include it in saved peers or exports.
+  String lanIPv4 = '';
   bool forceAlwaysRelay = false;
   String rdpPort;
   String rdpUsername;
@@ -32,6 +34,7 @@ class Peer {
 
   Peer.fromJson(Map<String, dynamic> json)
       : id = json['id'] ?? '',
+        lanIPv4 = json['lan_ipv4'] is String ? json['lan_ipv4'] : '',
         hash = json['hash'] ?? '',
         password = json['password'] ?? '',
         username = json['username'] ?? '',
@@ -130,6 +133,7 @@ class Peer {
         );
   bool equal(Peer other) {
     return id == other.id &&
+        lanIPv4 == other.lanIPv4 &&
         hash == other.hash &&
         password == other.password &&
         username == other.username &&
@@ -162,6 +166,7 @@ class Peer {
         device_group_name: other.device_group_name,
         note: other.note,
         sameServer: other.sameServer);
+    peer.lanIPv4 = other.lanIPv4;
     peer.online = other.online;
     return peer;
   }

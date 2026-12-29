@@ -360,6 +360,8 @@ class _DevicePainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     if (!thumbnail) {
+      // Only the decorative background stretches to the card bounds.
+      canvas.save();
       canvas.scale(size.width / 430, size.height / 146);
       rect(0, 0, 430, 146, 0, dark ? ink : kind.base);
       path(
@@ -371,9 +373,10 @@ class _DevicePainter extends CustomPainter {
             ..close(),
           dark ? sky.withAlpha(26) : kind.tint);
       dot(372, 26, 84, Colors.white.withAlpha(dark ? 11 : 56));
-      canvas.translate(221, 0);
+      canvas.restore();
+      canvas.translate(size.width * 221 / 430, 0);
     }
-    final box = thumbnail ? size : const Size(190, 146);
+    final box = thumbnail ? size : Size(size.width * 190 / 430, size.height);
     final scale = math.min(box.width / 180, box.height / 140);
     canvas.translate(
         (box.width - 180 * scale) / 2, (box.height - 140 * scale) / 2);

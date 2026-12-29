@@ -7,7 +7,6 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     Device, Host, StreamConfig,
 };
-use crossbeam_queue::ArrayQueue;
 use magnum_opus::{Channels::*, Decoder as AudioDecoder};
 #[cfg(not(target_os = "linux"))]
 use ringbuf::{ring_buffer::RbBase, Rb};
@@ -2838,6 +2837,31 @@ struct ConnToken {
     session_id: u64,
 }
 
+#[cfg(all(test, feature = "flutter"))]
+mod independent_fps_tests {
+    use super::*;
+
+    #[test]
+    fn fps_restore_keeps_quality_and_relay_limits() {
+        let mut lc = LoginConfigHandler::default();
+        for (saved, allow, expected) in [("45",true,45), ("60",false,30), ("15",false,15), ("999",true,30)] {
+            lc.config.options.insert("custom-fps".into(), saved.into());
+            let mut msg = OptionMessage::new();
+            msg.image_quality = ImageQuality::Best.into();
+            lc.restore_fps(&mut msg, allow);
+            assert_eq!(msg.custom_fps, expected);
+            assert_eq!(msg.image_quality.enum_value().unwrap(), ImageQuality::Best);
+            assert_eq!(msg.custom_image_quality, 0);
+            assert_eq!(*lc.custom_fps.lock().unwrap(), Some(expected as usize));
+        }
+        let msg = lc.set_custom_fps(60, false);
+        let option = msg.misc().option();
+        assert_eq!(option.custom_fps, 60);
+        assert_eq!(option.custom_image_quality, 0);
+        assert_eq!(option.image_quality, OptionMessage::new().image_quality);
+    }
+}
+
 /// Login config handler for [`Client`].
 #[derive(Default)]
 pub struct LoginConfigHandler {
@@ -2848,6 +2872,8 @@ pub struct LoginConfigHandler {
     password: Vec<u8>, // remember password for reconnect
     pub remember: bool,
     login_method: login_method::LoginMethod,
+    #[cfg(all(windows, feature = "flutter"))]
+    lan_return_key: Option<String>,
     config: PeerConfig,
     pub port_forward: (String, i32),
     /// This login's `multiplex`, filled with `port_forward` under the turn
@@ -2864,6 +2890,8 @@ pub struct LoginConfigHandler {
     pub(crate) port_forward_login_turn: Arc<hbb_common::tokio::sync::Mutex<()>>,
     pub version: i64,
     features: Option<Features>,
+    #[cfg(all(windows, feature = "flutter"))]
+    pub(crate) explorer_query: Option<(u32, bool, std::sync::mpsc::Sender<Vec<String>>)>,
     pub session_id: u64, // used for local <-> server communication
     pub supported_encoding: SupportedEncoding,
     restarting_remote_device: bool,
@@ -2888,6 +2916,7 @@ pub struct LoginConfigHandler {
     pub custom_fps: Arc<Mutex<Option<usize>>>,
     pub adapter_luid: Option<i64>,
     pub mark_unsupported: Vec<CodecFormat>,
+    pub test_codec_index: usize,
     pub selected_windows_session_id: Option<u32>,
     pub peer_info: Option<PeerInfo>,
     password_source: PasswordSource, // where the sent password comes from
@@ -3016,6 +3045,16 @@ impl LoginConfigHandler {
             self.switch_back_allowed = false;
         }
         self.switch_uuid = switch_uuid;
+        #[cfg(all(windows, feature = "flutter"))]
+        {
+            self.lan_return_key = None;
+            if let Some(marker) = self.switch_uuid.as_deref().and_then(|s| s.strip_prefix("lan-return-")) {
+                if self.skips_saved_password() && crate::lan::lan_switch_ip(&self.id).is_some() {
+                    self.lan_return_key = marker.parse::<uuid::Uuid>().ok().map(|key| key.to_string());
+                }
+                self.switch_uuid = None;
+            }
+        }
         self.adapter_luid = adapter_luid;
         self.selected_windows_session_id = None;
         self.shared_password = shared_password;
@@ -3393,11 +3432,11 @@ impl LoginConfigHandler {
             }
         }
         let q = self.image_quality.clone();
+        let allow_more = !crate::using_public_server() || self.direct == Some(true);
         if let Some(q) = self.get_image_quality_enum(&q, ignore_default) {
             msg.image_quality = q.into();
         } else if q == "custom" {
             let config = self.load_config();
-            let allow_more = !crate::using_public_server() || self.direct == Some(true);
             let quality = if config.custom_image_quality.is_empty() {
                 50
             } else {
@@ -3408,16 +3447,9 @@ impl LoginConfigHandler {
                 quality
             };
             msg.custom_image_quality = quality << 8;
-            #[cfg(feature = "flutter")]
-            if let Some(custom_fps) = self.options.get("custom-fps") {
-                let mut custom_fps = custom_fps.parse().unwrap_or(30);
-                if !allow_more && custom_fps > 30 {
-                    custom_fps = 30;
-                }
-                msg.custom_fps = custom_fps;
-                *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
-            }
         }
+        #[cfg(feature = "flutter")]
+        self.restore_fps(&mut msg, allow_more);
         let view_only = self.get_toggle_option("view-only");
         if view_only {
             msg.disable_keyboard = BoolOption::Yes.into();
@@ -3450,13 +3482,36 @@ impl LoginConfigHandler {
         Some(msg)
     }
 
+    // A frame target is independent of the image preset, including on reconnect.
+    #[cfg(feature = "flutter")]
+    fn restore_fps(&self, msg: &mut OptionMessage, allow_more: bool) {
+        if let Some(saved) = self.options.get("custom-fps") {
+            let fps = saved.parse::<i32>().ok().filter(|v| (5..=120).contains(v)).unwrap_or(30);
+            msg.custom_fps = if allow_more { fps } else { fps.min(30) };
+            *self.custom_fps.lock().unwrap() = Some(msg.custom_fps as _);
+        }
+    }
+
     pub fn get_supported_decoding(&self) -> SupportedDecoding {
-        Decoder::supported_decodings(
+        let mut decoding = Decoder::supported_decodings(
             Some(&self.id),
             use_texture_render(),
             self.adapter_luid,
             &self.mark_unsupported,
-        )
+        );
+        if self.conn_type == ConnType::DEFAULT_CONN && crate::video_timing::testing() {
+            use base::message_proto::supported_decoding::PreferCodec;
+            let codecs = std::env::var("RUSTREACH_TEST_CODEC").unwrap_or_default();
+            match codecs.split(',').nth(self.test_codec_index) {
+                Some("H264") if decoding.ability_h264 > 0 => decoding.prefer = PreferCodec::H264.into(),
+                Some("H265") if decoding.ability_h265 > 0 => decoding.prefer = PreferCodec::H265.into(),
+                Some("VP8") if decoding.ability_vp8 > 0 => decoding.prefer = PreferCodec::VP8.into(),
+                Some("VP9") if decoding.ability_vp9 > 0 => decoding.prefer = PreferCodec::VP9.into(),
+                Some("AV1") if decoding.ability_av1 > 0 => decoding.prefer = PreferCodec::AV1.into(),
+                _ => {}
+            }
+        }
+        decoding
     }
 
     /// Parse the image quality option.
@@ -3523,6 +3578,11 @@ impl LoginConfigHandler {
         }
     }
 
+    #[cfg(all(windows, feature = "flutter"))]
+    pub(crate) fn supports_explorer_drop(&self) -> bool {
+        self.features.as_ref().is_some_and(|f| f.explorer_drop)
+    }
+
     pub fn is_privacy_mode_supported(&self) -> bool {
         if let Some(features) = &self.features {
             features.privacy_mode
@@ -3556,6 +3616,7 @@ impl LoginConfigHandler {
     /// * `bitrate` - The given bitrate.
     /// * `quantizer` - The given quantizer.
     pub fn save_custom_image_quality(&mut self, image_quality: i32) -> Message {
+        let image_quality = image_quality.max(5);
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
             custom_image_quality: image_quality << 8,
@@ -3680,6 +3741,10 @@ impl LoginConfigHandler {
     pub fn handle_peer_info(&mut self, pi: &PeerInfo) {
         if !pi.version.is_empty() {
             self.version = hbb_common::get_version_number(&pi.version);
+        }
+        #[cfg(all(windows, feature = "flutter"))]
+        {
+            self.explorer_query = None;
         }
         self.features = pi.features.clone().into_option();
         let serde = PeerInfoSerde {
@@ -3913,12 +3978,7 @@ impl LoginConfigHandler {
     }
 
     pub fn update_supported_decodings(&self) -> Message {
-        let decoding = scrap::codec::Decoder::supported_decodings(
-            Some(&self.id),
-            use_texture_render(),
-            self.adapter_luid,
-            &self.mark_unsupported,
-        );
+        let decoding = self.get_supported_decoding();
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
             supported_decoding: hbb_common::protobuf::MessageField::some(decoding),
@@ -3986,10 +4046,89 @@ impl LoginConfigHandler {
     }
 }
 
+// Timestamps travel with frames, not with the decoder wakeups.
+pub type QueuedVideoFrame = (VideoFrame, Option<std::time::Instant>);
+
+// One FIFO per display. Only delta frames have a matching VideoQueue wakeup.
+// A refresh can supersede pending deltas, never decoder or recording commands.
+#[derive(Default)]
+pub struct PendingVideo {
+    frames: std::collections::VecDeque<QueuedVideoFrame>,
+    skipped: usize,
+    recorded: bool,
+    delayed_frames: u32,
+}
+
+impl PendingVideo {
+    fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+    fn catch_up(&self, age: std::time::Duration, since_submit: std::time::Duration) -> bool {
+        if self.recorded || self.len() < 2 || self.skipped != 0 {
+            return false;
+        }
+        // At 90–120 Hz three pending images already cost two frame periods.
+        // Still decode references and never skip two presentations in a row.
+        let interval = self.frames.front().and_then(|f| f.1).zip(self.frames.back().and_then(|f| f.1))
+            .and_then(|(first, last)| last.checked_duration_since(first))
+            .map(|span| span / (self.len() - 1) as u32);
+        let (age_ms, present_ms) = match interval {
+            Some(gap) if self.len() >= 3 && gap <= Duration::from_micros(11_112) => (20, 16),
+            Some(gap) if gap <= Duration::from_millis(17) => (32, 24),
+            _ => (60, 40),
+        };
+        age >= Duration::from_millis(age_ms) && since_submit < Duration::from_millis(present_ms)
+    }
+
+    fn capacity(&self) -> usize {
+        VIDEO_QUEUE_SIZE
+    }
+
+    fn push(&mut self, frame: QueuedVideoFrame, recording: bool) -> bool {
+        if self.len() == VIDEO_QUEUE_SIZE {
+            // Keep the intact prefix. The caller requests a fresh reference.
+            return false;
+        }
+        self.recorded |= recording;
+        self.frames.push_back(frame);
+        true
+    }
+
+    fn skip_to_keyframe(&mut self) {
+        if self.len() > 1 && !self.recorded {
+            self.skipped += self.len();
+            self.frames.clear();
+        }
+    }
+
+    fn pop(&mut self) -> Option<QueuedVideoFrame> {
+        // Old wakeups precede the keyframe in the channel. Do not let them
+        // consume a new delta before its reference arrives at the decoder.
+        if self.skipped > 0 {
+            self.skipped -= 1;
+            return None;
+        }
+        let next = self.frames.pop_front();
+        // Retain short bursts that drain before the next FPS feedback tick.
+        #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+        if self.len() >= 2 && !self.recorded && next.as_ref().and_then(|f| f.1)
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(32))
+        {
+            self.delayed_frames = self.delayed_frames.saturating_add(1);
+        }
+        if self.frames.is_empty() {
+            self.recorded = false;
+        }
+        next
+    }
+}
+
 /// Media data.
 pub enum MediaData {
     VideoQueue,
-    VideoFrame(Box<VideoFrame>),
+    VideoFrame(Box<QueuedVideoFrame>),
     AudioFrame(Box<AudioFrame>),
     AudioFormat(AudioFormat),
     Reset,
@@ -4007,13 +4146,13 @@ pub fn start_video_thread<F, T>(
     session: Session<T>,
     display: usize,
     video_receiver: mpsc::Receiver<MediaData>,
-    video_queue: Arc<RwLock<ArrayQueue<VideoFrame>>>,
+    video_queue: Arc<RwLock<PendingVideo>>,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
     discard_queue: Arc<RwLock<bool>>,
     video_callback: F,
 ) where
-    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) + Send,
+    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool, std::time::Duration) + Send,
     T: InvokeUiSession,
 {
     let mut video_callback = video_callback;
@@ -4028,17 +4167,45 @@ pub fn start_video_thread<F, T>(
         let mut count = 0;
         let mut duration = std::time::Duration::ZERO;
         let mut skip_beginning = 0;
+        let mut queued = crate::video_timing::Samples::new("decode_queue");
+        // Local, per-display clock. A submitted frame is not necessarily on screen.
+        let mut arrival_gap = crate::video_timing::Samples::new("arrival_gap");
+        let mut submit_gap = crate::video_timing::Samples::new("submit_gap");
+        let mut receive_to_submit = crate::video_timing::Samples::new("receive_to_submit");
+        let mut last_arrival = None;
+        let mut source_gap = crate::video_timing::Samples::new("source_pts_gap");
+        let mut last_pts: Option<i64> = None;
+        let mut last_submit = None;
+        #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+        let mut presented: Option<std::time::Instant> = None;
+        let mut decode = crate::video_timing::Samples::new("decode");
+        let mut submit = crate::video_timing::Samples::new("ui_submit");
+        #[cfg(windows)]
+        let mut last_decoder = None;
+        #[cfg(windows)]
+        let mut last_frame_size = None;
         loop {
             if let Ok(data) = video_receiver.recv() {
                 match data {
                     MediaData::VideoFrame(_) | MediaData::VideoQueue => {
-                        let vf = match data {
+                        #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+                        let mut catch_up = false;
+                        let (vf, enqueued) = match data {
                             MediaData::VideoFrame(vf) => {
                                 *discard_queue.write().unwrap() = false;
                                 *vf
                             }
                             MediaData::VideoQueue => {
-                                if let Some(vf) = video_queue.read().unwrap().pop() {
+                                let next = {
+                                    let mut queue = video_queue.write().unwrap();
+                                    let next = queue.pop();
+                                    #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+                                    if let (Some((_, Some(at))), Some(last)) = (&next, presented) {
+                                        catch_up = !is_view_camera && queue.catch_up(at.elapsed(), last.elapsed());
+                                    }
+                                    next
+                                };
+                                if let Some(vf) = next {
                                     if discard_queue.read().unwrap().clone() {
                                         continue;
                                     }
@@ -4052,6 +4219,30 @@ pub fn start_video_thread<F, T>(
                                 continue;
                             }
                         };
+                        let enqueued = enqueued.filter(|_| crate::video_timing::enabled());
+                        queued.finish(enqueued);
+                        if let Some(at) = enqueued {
+                            // Windows VRAM H.26x uses milliseconds from the capture loop.
+                            // Only compare successive sender timestamps, never host clocks.
+                            use video_frame::Union::{H264s, H265s};
+                            match &vf.union {
+                                Some(H264s(f) | H265s(f)) => {
+                                    for packet in &f.frames {
+                                        let pts = packet.pts;
+                                        if let Some(previous) = last_pts.replace(pts) {
+                                            let gap = pts.saturating_sub(previous);
+                                            if previous >= 0 && (1..=3000).contains(&gap) {
+                                                source_gap.record(Duration::from_millis(gap as u64));
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => last_pts = None,
+                            }
+                            if let Some(prev) = last_arrival.replace(at) {
+                                arrival_gap.record(at.saturating_duration_since(prev));
+                            }
+                        }
                         let display = vf.display as usize;
                         let start = std::time::Instant::now();
                         let format = CodecFormat::from(&vf);
@@ -4069,15 +4260,98 @@ pub fn start_video_thread<F, T>(
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
-                            match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
+                            #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+                            let can_advance = catch_up && !format_changed && !handler.first_frame
+                                && !handler.record && handler.fail_counter == 0 && handler.decoder.valid();
+                            #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+                            let stale_texture = can_advance && handler.decoder.diagnostic_backend() == "gpu_vram"
+                                && matches!(vf.union.as_ref(),
+                                    Some(video_frame::Union::H264s(f) | video_frame::Union::H265s(f))
+                                    if f.frames.len() == 1 && !f.frames[0].key && !f.frames[0].data.is_empty());
+                            #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+                            if can_advance && !stale_texture
+                            {
+                                if let Some(result) = vf.union.as_ref()
+                                    .and_then(|frame| handler.decoder.advance_ram_delta(frame))
+                                {
+                                    if !matches!(result, Ok(true)) {
+                                        handler.fail_counter += 1;
+                                        session.refresh_video(display as _);
+                                    }
+                                    if crate::video_timing::testing() {
+                                        crate::video_timing::metric(format_args!(
+                                            "catchup display={display} ok={} cost_us={}",
+                                            matches!(result, Ok(true)), start.elapsed().as_micros()
+                                        ));
+                                    }
+                                    continue;
+                                }
+                            }
+                            let decode_start = std::time::Instant::now();
+                            let result = handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma);
+                            let decode_elapsed = decode_start.elapsed();
+                            if crate::video_timing::enabled() {
+                                decode.record(decode_elapsed);
+                            }
+                            match result {
                                 Ok(true) => {
+                                    #[cfg(windows)]
+                                    let (w, h) = if pixelbuffer {
+                                        (handler.rgb.w, handler.rgb.h)
+                                    } else {
+                                        (handler.texture.w, handler.texture.h)
+                                    };
+                                    // Resizing can keep the same H.264 decoder. Do not
+                                    // mix costs from the old size into the new FPS cap.
+                                    #[cfg(windows)]
+                                    let format_changed = last_frame_size
+                                        .replace((w, h))
+                                        .is_some_and(|previous| previous != (w, h))
+                                        || format_changed;
+                                    #[cfg(windows)]
+                                    if crate::video_timing::testing() {
+                                        let backend = handler.decoder.diagnostic_backend();
+                                        let state = (format, backend, w, h);
+                                        if last_decoder != Some(state) {
+                                            crate::video_timing::metric(format_args!(
+                                                "decoder display={display} codec={format:?} backend={backend} size={w}x{h}"
+                                            ));
+                                            last_decoder = Some(state);
+                                        }
+                                    }
+                                    // Keep reference decoding intact. Never suppress consecutive
+                                    // texture callbacks or the first frame of a new size.
+                                    #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+                                    if stale_texture && !pixelbuffer && !format_changed
+                                        && presented.is_some_and(|t| t.elapsed() < Duration::from_millis(16))
+                                    {
+                                        presented = None;
+                                        if crate::video_timing::testing() {
+                                            crate::video_timing::metric(format_args!(
+                                                "texture_catchup display={display} decode_us={}", decode_elapsed.as_micros()
+                                            ));
+                                        }
+                                        continue;
+                                    }
+                                    let submit_start = crate::video_timing::start();
                                     video_callback(
                                         display,
                                         &mut handler.rgb,
                                         handler.texture.texture,
                                         pixelbuffer,
+                                        decode_elapsed,
                                     );
 
+                                    #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+                                    { presented = Some(std::time::Instant::now()); }
+                                    submit.finish(submit_start);
+                                    if let Some(at) = enqueued {
+                                        let now = std::time::Instant::now();
+                                        receive_to_submit.record(now.duration_since(at));
+                                        if let Some(prev) = last_submit.replace(now) {
+                                            submit_gap.record(now.duration_since(prev));
+                                        }
+                                    }
                                     // chroma
                                     if tmp_chroma.is_some() && last_chroma != tmp_chroma {
                                         last_chroma = tmp_chroma;
@@ -4135,6 +4409,9 @@ pub fn start_video_thread<F, T>(
                         }
                     }
                     MediaData::Reset => {
+                        #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+                        { presented = None; }
+                        last_pts = None;
                         if let Some(handler) = video_handler.as_mut() {
                             handler.reset(None);
                         }
@@ -4200,6 +4477,7 @@ fn fps_calculate(
     duration: &mut std::time::Duration,
 ) {
     if format_changed {
+        *fps.write().unwrap() = None;
         *count = 0;
         *duration = std::time::Duration::ZERO;
         *skip_beginning = 0;
@@ -4219,6 +4497,17 @@ fn fps_calculate(
     if *count >= 30 {
         *count = 0;
         *duration = Duration::ZERO;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fps_window_discards_old_resolution_and_warmup_costs() {
+    let fps = Arc::new(RwLock::new(Some(18)));
+    let (mut skip, mut count, mut duration) = (3, 9, Duration::from_millis(500));
+    for i in 0..13 {
+        fps_calculate(&mut skip, &fps, i == 0, Duration::from_millis(20), &mut count, &mut duration);
+        assert_eq!(*fps.read().unwrap(), if i == 12 { Some(50) } else { None });
     }
 }
 
@@ -4368,6 +4657,9 @@ pub fn send_mouse(
     }
     interface.swap_modifier_mouse(&mut mouse_event);
     msg_out.set_mouse_event(mouse_event);
+    #[cfg(all(windows, feature = "flutter"))]
+    interface.send(Data::QueuedMouse(msg_out, crate::video_timing::start()));
+    #[cfg(not(all(windows, feature = "flutter")))]
     interface.send(Data::Message(msg_out));
 }
 
@@ -5075,6 +5367,8 @@ pub enum Data {
     RejectInsecureConnection,
     Login((String, String, String, bool)),
     Message(Message),
+    #[cfg(all(windows, feature = "flutter"))]
+    QueuedMouse(Message, Option<std::time::Instant>),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     InitialClipboard(usize, Option<Message>),
     SendFiles((i32, JobType, String, String, i32, bool, bool)),

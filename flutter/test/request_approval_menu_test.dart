@@ -143,10 +143,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Terminal'), findsOneWidget);
     }
-    final highlight = Theme.of(tester.element(approvalRow))
-        .colorScheme
-        .onSurface
-        .withOpacity(0.08);
+    final highlight = Theme.of(tester.element(approvalRow)).hoverColor;
     expect(
         tester
             .widgetList<Material>(find.descendant(

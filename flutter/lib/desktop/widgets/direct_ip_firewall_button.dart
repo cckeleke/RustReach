@@ -11,12 +11,14 @@ class DirectIpFirewallButton extends StatefulWidget {
     required this.enabled,
     required this.chinese,
     this.authorize = authorizeDirectIpFirewall,
+    this.check = checkDirectIpListener,
   });
 
   final String Function() readSavedPort;
   final bool enabled;
   final bool chinese;
   final Future<int> Function(int) authorize;
+  final Future<String> Function(int) check;
 
   @override
   State<DirectIpFirewallButton> createState() => _DirectIpFirewallButtonState();
@@ -29,11 +31,52 @@ class _DirectIpFirewallButtonState extends State<DirectIpFirewallButton> {
   String _text(String english, String chinese) =>
       widget.chinese ? chinese : english;
 
+  bool _checking = false;
+
+  Future<void> _check() async {
+    final saved = widget.readSavedPort();
+    final port = saved.isEmpty ? 21118 : int.tryParse(saved);
+    if (port == null || port <= 0 || port > 65535) {
+      setState(() => _status = _text('Save a valid port first.', '请先保存有效端口。'));
+      return;
+    }
+    setState(() {
+      _checking = true;
+      _status = null;
+    });
+    String result;
+    try {
+      result = await widget.check(port);
+    } catch (_) {
+      result = 'unknown';
+    }
+    if (!mounted) return;
+    setState(() {
+      _checking = false;
+      if (saved != widget.readSavedPort()) {
+        _status = _text('Port changed. Check again.', '端口已更改，请重新检查。');
+        return;
+      }
+      _status = switch (result) {
+        'listening' => _text(
+            'Listening on TCP $port. If a trusted LAN device still times out, try authorizing LAN access here.',
+            '本机正在接收 TCP $port。若同一可信网络的设备仍超时，可点“一键授权局域网访问”后重试。'),
+        'stopped' => _text(
+            'No listener on TCP $port. Check receiving and the saved port first.',
+            '本机没有监听 TCP $port。请先在首页检查接收状态，并核对保存的端口。'),
+        'other' => _text(
+            'Another program is listening on TCP $port. Check for other versions first.',
+            'TCP $port 由其他程序接收。请检查是否运行了其他版本。'),
+        _ => _text('Could not verify the listener. No settings changed.',
+            '暂时无法核实接收状态，未更改任何设置。'),
+      };
+    });
+  }
+
   Future<void> _authorize() async {
     final saved = widget.readSavedPort();
-    final parsed = int.tryParse(saved);
-    final port = parsed == null || parsed <= 0 ? 21118 : parsed;
-    if (port > 65535) {
+    final port = saved.isEmpty ? 21118 : int.tryParse(saved);
+    if (port == null || port <= 0 || port > 65535) {
       setState(() => _status = _text('Save a valid port first.', '请先保存有效端口。'));
       return;
     }
@@ -79,14 +122,23 @@ class _DirectIpFirewallButtonState extends State<DirectIpFirewallButton> {
           style: hintStyle,
         ),
         const SizedBox(height: 8),
-        Stage1DialogStyle(
-          child: OutlinedButton(
-            onPressed: widget.enabled && !_busy ? _authorize : null,
-            child: Text(_busy
-                ? _text('Waiting for Windows…', '正在等待 Windows…')
-                : _text('Authorize LAN access', '一键授权局域网访问')),
+        Wrap(spacing: 8, runSpacing: 6, children: [
+          OutlinedButton(
+            onPressed: widget.enabled && !_busy && !_checking ? _check : null,
+            child: Text(_checking
+                ? _text('Checking…', '正在检查…')
+                : _text('Check LAN access', '检查局域网连接')),
           ),
-        ),
+          Stage1DialogStyle(
+            child: OutlinedButton(
+              onPressed:
+                  widget.enabled && !_busy && !_checking ? _authorize : null,
+              child: Text(_busy
+                  ? _text('Waiting for Windows…', '正在等待 Windows…')
+                  : _text('Authorize LAN access', '一键授权局域网访问')),
+            ),
+          ),
+        ]),
         if (_status != null) ...[
           const SizedBox(height: 6),
           Semantics(liveRegion: true, child: Text(_status!, style: hintStyle)),

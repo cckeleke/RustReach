@@ -54,6 +54,7 @@ fn static_to_dynamic_ratio_recovery() {
             second(&mut qos, 10, false);
         }
         let after_static = qos.ratio();
+        assert!(after_static > after_cut && after_static <= target);
         let mut t90 = (after_static >= target * 0.90).then_some(0);
         let mut t95 = (after_static >= target * 0.95).then_some(0);
         for s in 1..=90 {

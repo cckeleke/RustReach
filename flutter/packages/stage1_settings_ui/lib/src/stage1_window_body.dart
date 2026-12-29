@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'stage1_assistance.dart';
 import 'stage1_home_shell.dart';
+import 'stage1_motion.dart';
 
 class Stage1MainWindow extends StatelessWidget {
   const Stage1MainWindow(
@@ -94,16 +95,20 @@ class Stage1WindowBody extends StatelessWidget {
         ...footer,
       ],
       // Keep ConnectionPage's window-close listener and ID controller alive.
-      content: Stack(fit: StackFit.expand, children: [
-        Offstage(
-          offstage: panel != null,
-          child: ExcludeFocus(excluding: panel != null, child: content),
-        ),
-        if (panel == Stage1Panel.assistance) assistance(openDevices),
-        if (panel == Stage1Panel.installation) installation!,
-        if (panel == Stage1Panel.update) update!,
-        if (panel == Stage1Panel.settings) settings!,
-      ]),
+      content: Stage1Reveal(
+        page: panel ?? section,
+        animateOnMount: false,
+        child: Stack(fit: StackFit.expand, children: [
+          Offstage(
+            offstage: panel != null,
+            child: ExcludeFocus(excluding: panel != null, child: content),
+          ),
+          if (panel == Stage1Panel.assistance) assistance(openDevices),
+          if (panel == Stage1Panel.installation) installation!,
+          if (panel == Stage1Panel.update) update!,
+          if (panel == Stage1Panel.settings) settings!,
+        ]),
+      ),
     );
   }
 }

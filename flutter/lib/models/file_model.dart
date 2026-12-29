@@ -231,7 +231,7 @@ class FileModel {
         (setState, Function(bool? v) close, context) {
       cancel() => close(false);
       submit() => close(true);
-      final desktop = isWindows && !isWeb && !bind.isIncomingOnly() &&
+      final desktop = (isWindows || isMobile) && !isWeb && !bind.isIncomingOnly() &&
           !bind.isOutgoingOnly() && !bind.isCustomClient();
       return CustomAlertDialog(
         title: Row(
@@ -937,7 +937,7 @@ class FileController {
         ),
         contentBoxConstraints:
             BoxConstraints(minHeight: 100, minWidth: 400, maxWidth: 400),
-        content: isWindows && !isWeb && !bind.isIncomingOnly() &&
+        content: (isWindows || isMobile) && !isWeb && !bind.isIncomingOnly() &&
                 !bind.isOutgoingOnly() && !bind.isCustomClient()
             ? Stage1FileDeleteContent(
                 path: content,
@@ -981,8 +981,13 @@ class FileController {
             isOutline: true,
           ),
           dialogButton(
-            "OK",
-            icon: Icon(Icons.done_rounded),
+            isDesktop && !isWeb ? "Delete" : "OK",
+            icon: Icon(isDesktop && !isWeb ? Icons.delete_outline : Icons.done_rounded),
+            buttonStyle: isDesktop && !isWeb
+                ? ElevatedButton.styleFrom(
+                    backgroundColor: Theme.of(context).colorScheme.error,
+                    foregroundColor: Theme.of(context).colorScheme.onError)
+                : null,
             onPressed: submit,
           ),
         ],
@@ -1061,7 +1066,7 @@ class FileController {
         close();
       }
 
-      if (isWindows && !isWeb && !bind.isIncomingOnly() &&
+      if ((isWindows || isMobile) && !isWeb && !bind.isIncomingOnly() &&
           !bind.isOutgoingOnly() && !bind.isCustomClient()) {
         return stage1FileNameDialog(
           context: context,

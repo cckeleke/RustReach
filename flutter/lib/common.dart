@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
+
+import 'package:flutter_hbb/common/product_name.dart';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
@@ -30,7 +31,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 import 'package:stage1_settings_ui/stage1_settings_ui.dart'
-    show ColorThemeExtension, stage1WindowTextTheme;
+    show ColorThemeExtension, Stage1HomeStyle, Stage1Reveal, Stage1BusyIndicator, stage1WindowTextTheme;
 
 import '../consts.dart';
 import 'common/widgets/overlay.dart';
@@ -146,6 +147,9 @@ class IconFont {
       IconData(0xe748, fontFamily: _family4);
   static const IconData more = IconData(0xe609, fontFamily: _family5);
 }
+
+String get displayBrandName =>
+    productDisplayName(appName, custom: bind.isCustomClient());
 
 class MyTheme {
   MyTheme._();
@@ -271,7 +275,11 @@ class MyTheme {
     }),
   );
 
-  static ThemeData lightTheme = ThemeData(
+  static ThemeData _platformTheme(ThemeData base) => isDesktop && !isWeb
+      ? Stage1DialogStyle.controls(base, Stage1HomeStyle.interaction, desktop: true)
+      : base;
+
+  static ThemeData lightTheme = _platformTheme(ThemeData(
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
     useMaterial3: false,
     brightness: Brightness.light,
@@ -363,8 +371,8 @@ class MyTheme {
       ColorThemeExtension.light,
       TabbarTheme.light,
     ],
-  );
-  static ThemeData darkTheme = ThemeData(
+  ));
+  static ThemeData darkTheme = _platformTheme(ThemeData(
     useMaterial3: false,
     brightness: Brightness.dark,
     hoverColor: Color.fromARGB(255, 45, 46, 53),
@@ -460,7 +468,7 @@ class MyTheme {
       ColorThemeExtension.dark,
       TabbarTheme.dark,
     ],
-  );
+  ));
 
   static ThemeMode getThemeModePreference() {
     return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));
@@ -746,7 +754,7 @@ class OverlayDialogManager {
 
     dialog.entry = OverlayEntry(builder: (context) {
       bool innerClicked = false;
-      return Listener(
+      final overlay = Listener(
           onPointerUp: (_) {
             if (!innerClicked && clickMaskDismiss) {
               close();
@@ -763,6 +771,9 @@ class OverlayDialogManager {
                   child: builder(setState, close, overlayState.context),
                 );
               })));
+      return isDesktop && !isWeb && useAnimation
+          ? Stage1Reveal(child: overlay)
+          : overlay;
     });
     overlayState.insert(dialog.entry!);
     BackButtonInterceptor.add((stopDefaultButtonEvent, routeInfo) {
@@ -791,6 +802,25 @@ class OverlayDialogManager {
         }
       }
 
+      if (isDesktop && !isWeb) {
+        return CustomAlertDialog(
+          content: SizedBox(
+            width: 320,
+            child: Row(children: [
+              const Stage1BusyIndicator(),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Builder(builder: (inner) => Text(translate(text),
+                    style: Theme.of(inner).dialogTheme.titleTextStyle)),
+              ),
+            ]),
+          ),
+          actions: showCancel
+              ? [dialogButton('Cancel', onPressed: cancel, isOutline: true)]
+              : null,
+          onCancel: showCancel ? cancel : null,
+        );
+      }
       return CustomAlertDialog(
         content: Container(
             constraints: const BoxConstraints(maxWidth: 240),
@@ -912,6 +942,25 @@ void showToast(String text,
   final overlayState = globalKey.currentState?.overlay;
   if (overlayState == null) return;
   final entry = OverlayEntry(builder: (context) {
+    if (isDesktop && !isWeb) {
+      final style = Theme.of(context).snackBarTheme;
+      return IgnorePointer(child: Align(
+        alignment: alignment,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Material(
+            color: style.backgroundColor, shape: style.shape, elevation: style.elevation ?? 0,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                child: Text(text, style: style.contentTextStyle, textAlign: TextAlign.center),
+              ),
+            ),
+          ),
+        ),
+      ));
+    }
     return IgnorePointer(
         child: Align(
             alignment: alignment,
@@ -976,7 +1025,7 @@ class CustomAlertDialog extends StatelessWidget {
     bool tabTapped = false;
     if (isAndroid) gFFI.invokeMethod("enable_soft_keyboard", true);
 
-    final windows = isWindows && !isWeb;
+    final windows = (isWindows || isMobile) && !isWeb;
     final dialog = FocusScope(
       node: scopeNode,
       autofocus: true,
@@ -1185,14 +1234,21 @@ void msgBox(SessionID sessionId, String type, String title, String text,
         ));
     buttons.insert(0, button);
   }
+  final connectionHint = isWindows && type == 'error' && title == 'Connection Error' &&
+          translate('Connect') == '连接' ? connectionFailureHint(text) : '';
   if (link.isNotEmpty) {
     buttons.insert(0, dialogButton('JumpLink', onPressed: jumplink));
   }
   dialogManager.show(
     (setState, close, context) => CustomAlertDialog(
       title: null,
-      content: (isWindows && !isWeb && !bind.isIncomingOnly() && !bind.isOutgoingOnly() && !bind.isCustomClient() && type == 'error' && title == 'Connection Error' && reconnect != null && reconnectTimeout != null)
-            ? Stage1ConnectionErrorContent(title: translate(title), message: createDialogContent(translate(text)))
+      content: ((isWindows || isMobile) && !isWeb && !bind.isIncomingOnly() && !bind.isOutgoingOnly() && !bind.isCustomClient() && type == 'error' && title == 'Connection Error' && (isWindows || (reconnect != null && reconnectTimeout != null)))
+            ? Stage1ConnectionErrorContent(
+                title: translate(title),
+                message: connectionHint.isNotEmpty
+                    ? Text(connectionHint)
+                    : createDialogContent(isWindows && (reconnect == null || reconnectTimeout == null)
+                        ? _translateMessage(text) : translate(text)))
             : SelectionArea(child: msgboxContent(type, title, text)),
       actions: buttons,
       onSubmit: hasOk ? submit : null,
@@ -1240,28 +1296,28 @@ Widget msgboxIcon(String type) {
   return Offstage();
 }
 
+String _translateMessage(String text) {
+  if (text.indexOf('Failed') == 0 && text.indexOf(': ') > 0) {
+    List<String> words = text.split(': ');
+    for (var i = 0; i < words.length; ++i) {
+      words[i] = translate(words[i]);
+    }
+    text = words.join(': ');
+  } else {
+    List<String> words = text.split(' ');
+    if (words.length > 1 && words[0].endsWith('_tip')) {
+      words[0] = translate(words[0]);
+      final rest = text.substring(words[0].length + 1);
+      text = '${words[0]} ${translate(rest)}';
+    } else {
+      text = translate(text);
+    }
+  }
+  return text;
+}
+
 // title should be null
 Widget msgboxContent(String type, String title, String text) {
-  String translateText(String text) {
-    if (text.indexOf('Failed') == 0 && text.indexOf(': ') > 0) {
-      List<String> words = text.split(': ');
-      for (var i = 0; i < words.length; ++i) {
-        words[i] = translate(words[i]);
-      }
-      text = words.join(': ');
-    } else {
-      List<String> words = text.split(' ');
-      if (words.length > 1 && words[0].endsWith('_tip')) {
-        words[0] = translate(words[0]);
-        final rest = text.substring(words[0].length + 1);
-        text = '${words[0]} ${translate(rest)}';
-      } else {
-        text = translate(text);
-      }
-    }
-    return text;
-  }
-
   return Row(
     children: [
       msgboxIcon(type),
@@ -1273,7 +1329,7 @@ Widget msgboxContent(String type, String title, String text) {
               translate(title),
               style: TextStyle(fontSize: 21),
             ).marginOnly(bottom: 10),
-            createDialogContent(translateText(text)),
+            createDialogContent(_translateMessage(text)),
           ],
         ),
       ),
@@ -1498,7 +1554,19 @@ String translate(String name) {
   if (name.startsWith('Failed to') && name.contains(': ')) {
     return name.split(': ').map((x) => translate(x)).join(': ');
   }
-  return platformFFI.translate(name, localeName);
+  final label = platformFFI.translate(name, localeName);
+  if (label.contains('RustDesk') && const {
+    'install_tip', 'config_acc', 'config_screen', 'config_input',
+    'still_click_uac_tip', 'drm-capture-tip', 'upgrade_remote_rustdesk_client_to_{}_tip',
+    'connecting_status', 'RustDesk storage', 'About RustDesk', 'Show RustDesk', 'floating_window_tip',
+    'android_input_permission_tip1', 'android_input_permission_tip2',
+    'android_open_battery_optimizations_tip', 'Keep RustDesk background service',
+    'scam_text1', 'verify_rustdesk_password_tip', 'allow-only-conn-window-open-tip',
+    'allow-insecure-tls-fallback-tip', 'disable-udp-tip', 'config_microphone',
+  }.contains(name)) {
+    return label.replaceAll('RustDesk', displayBrandName);
+  }
+  return label;
 }
 
 // This function must be kept the same as the one in rust and sciter code.
@@ -2532,6 +2600,14 @@ connect(BuildContext context, String id,
     } catch (_) {}
   }
   id = id.replaceAll(' ', '');
+  // Prevent an accidental loopback connection before resolving relay IDs.
+  // Keep this check here so all connection entry points (cards, deep links,
+  // LAN input, file transfer and reverse-connect helpers) share the guard.
+  final localId = (await bind.mainGetMyId()).replaceAll(' ', '');
+  if (localId.isNotEmpty && id == localId) {
+    showToast(translate('Cannot connect to this computer'));
+    return;
+  }
   final oldId = id;
   id = await bind.mainHandleRelayId(id: id);
   forceRelay = id != oldId || forceRelay;
@@ -2712,7 +2788,7 @@ class WakelockManager {
         return; // Don't enable wakelock if user disabled keep awake
       }
     }
-    if (isDesktop) {
+    if (isDesktop || isAndroid) {
       _enabledKeys.add(key);
     }
     if (!_enabled) {
@@ -2722,7 +2798,7 @@ class WakelockManager {
   }
 
   static void disable(UniqueKey key) {
-    if (isDesktop) {
+    if (isDesktop || isAndroid) {
       _enabledKeys.remove(key);
       if (_enabledKeys.isNotEmpty) {
         return;
@@ -2985,7 +3061,7 @@ int versionCmp(String v1, String v2) {
 }
 
 String getWindowName({WindowType? overrideType}) {
-  final name = bind.mainGetAppNameSync();
+  final name = displayBrandName;
   switch (overrideType ?? kWindowType) {
     case WindowType.Main:
       return name;
@@ -4158,6 +4234,7 @@ List<String> getPrinterNames() {
 }
 
 String _appName = '';
+// Internal identifier for paths, executable names and system integration.
 String get appName {
   if (_appName.isEmpty) {
     _appName = bind.mainGetAppNameSync();

@@ -39,12 +39,23 @@ lazy_static::lazy_static! {
 
 #[derive(Debug, Clone)]
 pub struct VRamEncoderConfig {
+    pub initial_fps: u32,
     pub device: AdapterDevice,
     pub width: usize,
     pub height: usize,
     pub quality: f32,
     pub feature: FeatureContext,
     pub keyframe_interval: Option<usize>,
+}
+
+impl VRamEncoderConfig {
+    pub fn codec_format(&self) -> CodecFormat {
+        match self.feature.data_format {
+            DataFormat::H264 => CodecFormat::H264,
+            DataFormat::H265 => CodecFormat::H265,
+            _ => CodecFormat::Unknown,
+        }
+    }
 }
 
 pub struct VRamEncoder {
@@ -68,18 +79,28 @@ impl EncoderApi for VRamEncoder {
                     config.quality,
                 );
                 let gop = config.keyframe_interval.unwrap_or(MAX_GOP as _) as i32;
-                let ctx = EncodeContext {
+                let mut ctx = EncodeContext {
                     f: config.feature.clone(),
                     d: DynamicContext {
                         device: Some(config.device.device),
                         width: config.width as _,
                         height: config.height as _,
                         kbitrate: bitrate as _,
-                        framerate: 30,
+                        framerate: config.initial_fps as _,
                         gop,
                     },
                 };
-                match Encoder::new(ctx.clone()) {
+                let mut opened = Encoder::new(ctx.clone());
+                if opened.is_err() && ctx.d.framerate != 30 {
+                    ctx.d.framerate = 30;
+                    opened = Encoder::new(ctx.clone());
+                }
+                log::debug!(
+                    "VRAM init fps={} opened={}",
+                    ctx.d.framerate,
+                    opened.is_ok()
+                );
+                match opened {
                     Ok(encoder) => Ok(VRamEncoder {
                         encoder,
                         ctx,
@@ -161,6 +182,11 @@ impl EncoderApi for VRamEncoder {
     #[cfg(feature = "vram")]
     fn input_texture(&self) -> bool {
         true
+    }
+
+    #[cfg(windows)]
+    fn set_fps_hint(&mut self, fps: u32) -> bool {
+        self.encoder.set_framerate(fps as i32).is_ok()
     }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
@@ -360,10 +386,10 @@ impl VRamDecoder {
     pub fn new(format: CodecFormat, luid: Option<i64>) -> ResultType<Self> {
         let ctx = Self::try_get(format, luid).ok_or(anyhow!("Failed to get decode context"))?;
         log::info!("try create vram decoder: {ctx:?}");
-        match Decoder::new(ctx) {
+        match Decoder::new(ctx.clone()) {
             Ok(decoder) => Ok(Self { decoder }),
             Err(_) => {
-                HwCodecConfig::clear(true, false);
+                HwCodecConfig::reject_vram_decoder(&ctx);
                 Err(anyhow!(format!(
                     "Failed to create decoder, format: {:?}",
                     format
@@ -371,6 +397,16 @@ impl VRamDecoder {
             }
         }
     }
+    // The renderer consumes only the last output of a packet. Borrow it
+    // directly without allocating a wrapper vector for every decoded frame.
+    pub(crate) fn latest_texture(&mut self, data: &[u8]) -> ResultType<Option<&DecodeFrame>> {
+        let frames = self.decoder.decode(data).map_err(|e| anyhow!(e))?;
+        Ok(frames
+            .iter()
+            .rev()
+            .find(|f| !f.texture.is_null() && f.width > 0 && f.height > 0))
+    }
+
     pub fn decode<'a>(&'a mut self, data: &[u8]) -> ResultType<Vec<VRamDecoderImage<'a>>> {
         match self.decoder.decode(data) {
             Ok(v) => Ok(v.iter().map(|f| VRamDecoderImage { frame: f }).collect()),

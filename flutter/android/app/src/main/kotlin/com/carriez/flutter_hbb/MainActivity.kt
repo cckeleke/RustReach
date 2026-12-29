@@ -10,14 +10,11 @@ package com.carriez.flutter_hbb
 import ffi.FFI
 
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
 import android.content.ClipboardManager
 import android.os.Bundle
 import android.os.Build
-import android.os.IBinder
 import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -55,7 +52,6 @@ class MainActivity : FlutterActivity() {
 
     private val channelTag = "mChannel"
     private val logTag = "mMainActivity"
-    private var mainService: MainService? = null
     private sealed class PendingPicker {
         data class ImportFiles(val result: MethodChannel.Result) : PendingPicker()
         data class ExportFile(val source: File, val result: MethodChannel.Result) : PendingPicker()
@@ -81,11 +77,6 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        if (MainService.isReady) {
-            Intent(activity, MainService::class.java).also {
-                bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
-            }
-        }
         flutterMethodChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             channelTag
@@ -100,17 +91,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        val inputPer = InputService.isOpen
-        activity.runOnUiThread {
-            flutterMethodChannel?.invokeMethod(
-                "on_state_changed",
-                mapOf("name" to "input", "value" to inputPer.toString())
-            )
-        }
-    }
-
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN &&
             KeyEvent.isModifierKey(event.keyCode) && currentFocus == null) {
@@ -118,13 +98,6 @@ class MainActivity : FlutterActivity() {
             findViewById<FlutterView>(FlutterActivity.FLUTTER_VIEW_ID)?.requestFocus()
         }
         return super.dispatchKeyEvent(event)
-    }
-
-    private fun requestMediaProjection() {
-        val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
-            action = ACT_REQUEST_MEDIA_PROJECTION
-        }
-        startActivityForResult(intent, REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -240,9 +213,6 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
-        if (requestCode == REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION && resultCode == RES_FAILED) {
-            flutterMethodChannel?.invokeMethod("on_media_projection_canceled", null)
-        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -256,33 +226,13 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         documentPicker.close()
         Log.e(logTag, "onDestroy")
-        // The process can outlive the UI whenever something keeps it alive:
-        // MainService, or the accessibility InputService on its own. Only the
-        // former gets onTaskRemoved, so close outgoing sessions here too,
-        // otherwise a session survives with no UI left to close it.
         // `isFinishing` distinguishes the user really leaving from a destroy
         // for recreation (configuration change, "don't keep activities"),
         // which must not tear down a live session.
         if (isFinishing) {
             FFI.closeAllSessions()
         }
-        mainService?.let {
-            unbindService(serviceConnection)
-        }
         super.onDestroy()
-    }
-
-    private val serviceConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            Log.d(logTag, "onServiceConnected")
-            val binder = service as MainService.LocalBinder
-            mainService = binder.getService()
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            Log.d(logTag, "onServiceDisconnected")
-            mainService = null
-        }
     }
 
     private fun initFlutterChannel(flutterMethodChannel: MethodChannel) {
@@ -290,33 +240,6 @@ class MainActivity : FlutterActivity() {
             if (documentPicker.handle(call, result)) return@setMethodCallHandler
             // make sure result will be invoked, otherwise flutter will await forever
             when (call.method) {
-                "init_service" -> {
-                    Intent(activity, MainService::class.java).also {
-                        bindService(it, serviceConnection, Context.BIND_AUTO_CREATE)
-                    }
-                    if (MainService.isReady) {
-                        result.success(false)
-                        return@setMethodCallHandler
-                    }
-                    requestMediaProjection()
-                    result.success(true)
-                }
-                "start_capture" -> {
-                    mainService?.let {
-                        result.success(it.startCapture())
-                    } ?: let {
-                        result.success(false)
-                    }
-                }
-                "stop_service" -> {
-                    Log.d(logTag, "Stop service")
-                    mainService?.let {
-                        it.destroy()
-                        result.success(true)
-                    } ?: let {
-                        result.success(false)
-                    }
-                }
                 "check_permission" -> {
                     if (call.arguments is String) {
                         result.success(XXPermissions.isGranted(context, call.arguments as String))
@@ -338,44 +261,6 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     } else {
                         result.success(false)
-                    }
-                }
-                "check_video_permission" -> {
-                    mainService?.let {
-                        result.success(it.checkMediaPermission())
-                    } ?: let {
-                        result.success(false)
-                    }
-                }
-                "check_service" -> {
-                    Companion.flutterMethodChannel?.invokeMethod(
-                        "on_state_changed",
-                        mapOf("name" to "input", "value" to InputService.isOpen.toString())
-                    )
-                    Companion.flutterMethodChannel?.invokeMethod(
-                        "on_state_changed",
-                        mapOf("name" to "media", "value" to MainService.isReady.toString())
-                    )
-                    result.success(true)
-                }
-                "stop_input" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        InputService.ctx?.disableSelf()
-                    } else {
-                        InputService.ctx = null
-                        Companion.flutterMethodChannel?.invokeMethod(
-                            "on_state_changed",
-                            mapOf("name" to "input", "value" to InputService.isOpen.toString())
-                        )
-                    }
-                    result.success(true)
-                }
-                "cancel_notification" -> {
-                    if (call.arguments is Int) {
-                        val id = call.arguments as Int
-                        mainService?.cancelNotification(id)
-                    } else {
-                        result.success(true)
                     }
                 }
                 "enable_soft_keyboard" -> {
@@ -995,13 +880,8 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun onVoiceCallStarted() {
-        var ok = false
-        mainService?.let {
-            ok = it.onVoiceCallStarted()
-        } ?: let {
-            isAudioStart = true
-            ok = audioRecordHandle.onVoiceCallStarted(null)
-        }
+        isAudioStart = true
+        val ok = audioRecordHandle.onVoiceCallStarted(null)
         if (!ok) {
             // Rarely happens, So we just add log and msgbox here.
             Log.e(logTag, "onVoiceCallStarted fail")
@@ -1015,13 +895,8 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun onVoiceCallClosed() {
-        var ok = false
-        mainService?.let {
-            ok = it.onVoiceCallClosed()
-        } ?: let {
-            isAudioStart = false
-            ok = audioRecordHandle.onVoiceCallClosed(null)
-        }
+        isAudioStart = false
+        val ok = audioRecordHandle.onVoiceCallClosed(null)
         if (!ok) {
             // Rarely happens, So we just add log and msgbox here.
             Log.e(logTag, "onVoiceCallClosed fail")
@@ -1032,18 +907,5 @@ class MainActivity : FlutterActivity() {
         } else {
             Log.d(logTag, "onVoiceCallClosed success")
         }
-    }
-
-    override fun onStop() {
-        super.onStop()
-        val disableFloatingWindow = FFI.getLocalOption("disable-floating-window") == "Y"
-        if (!disableFloatingWindow && MainService.isReady) {
-            startService(Intent(this, FloatingWindowService::class.java))
-        }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        stopService(Intent(this, FloatingWindowService::class.java))
     }
 }

@@ -10,12 +10,12 @@ use crate::codec::{base_bitrate, codec_thread_num};
 use crate::{codec::EncoderApi, EncodeFrame, STRIDE_ALIGN};
 use crate::{common::GoogleImage, generate_call_macro, generate_call_ptr_macro, Error, Result};
 use crate::{EncodeInput, EncodeYuvFormat, Pixfmt};
+use base::message_proto::{Chroma, EncodedVideoFrame, EncodedVideoFrames, VideoFrame};
 use hbb_common::{
     anyhow::{anyhow, Context},
     bytes::Bytes,
     log, ResultType,
 };
-use base::message_proto::{Chroma, EncodedVideoFrame, EncodedVideoFrames, VideoFrame};
 use std::{ptr, slice};
 
 generate_call_macro!(call_aom, false);
@@ -82,10 +82,19 @@ mod webrtc {
         (threads as f64).log2().ceil() as _
     }
 
+    // Four tile columns and 64x64 blocks on 1440p/1600p desktops keep
+    // text together while row workers split the work within each tile.
+    fn desktop_tiles(width: u32, height: u32, threads: u32) -> bool {
+        cfg!(windows) && threads == 8 && (2304..=2880).contains(&width)
+            && (1440..=1800).contains(&height)
+    }
+
     fn get_super_block_size(width: u32, height: u32, threads: u32) -> aom_superblock_size_t {
         use aom_superblock_size::*;
         let resolution = width * height;
-        if threads >= 4 && resolution >= 960 * 540 && resolution < 1920 * 1080 {
+        if desktop_tiles(width, height, threads)
+            || (threads >= 4 && resolution >= 960 * 540 && resolution < 1920 * 1080)
+        {
             AOM_SUPERBLOCK_SIZE_64X64
         } else {
             AOM_SUPERBLOCK_SIZE_DYNAMIC
@@ -163,7 +172,12 @@ mod webrtc {
         } else {
             AV1E_SET_TILE_COLUMNS
         };
-        call_ctl!(ctx, tile_set, tile_log2(cfg.g_threads));
+        let tiles = if desktop_tiles(cfg.g_w, cfg.g_h, cfg.g_threads) {
+            2
+        } else {
+            tile_log2(cfg.g_threads)
+        };
+        call_ctl!(ctx, tile_set, tiles);
         call_ctl!(ctx, AV1E_SET_ROW_MT, 1);
         call_ctl!(ctx, AV1E_SET_ENABLE_OBMC, 0);
         call_ctl!(ctx, AV1E_SET_NOISE_SENSITIVITY, 0);
@@ -289,7 +303,12 @@ impl EncoderApi for AomEncoder {
 }
 
 impl AomEncoder {
-    pub fn encode<'a>(&'a mut self, ms: i64, data: &[u8], stride_align: usize) -> Result<EncodeFrames<'a>> {
+    pub fn encode<'a>(
+        &'a mut self,
+        ms: i64,
+        data: &[u8],
+        stride_align: usize,
+    ) -> Result<EncodeFrames<'a>> {
         let bpp = if self.i444 { 24 } else { 12 };
         if data.len() < self.width * self.height * bpp / 8 {
             return Err(Error::FailedCall("len not enough".to_string()));
@@ -348,11 +367,15 @@ impl AomEncoder {
 
     fn bitrate(width: u32, height: u32, ratio: f32) -> u32 {
         let bitrate = base_bitrate(width, height) as f32;
-        (bitrate * ratio) as u32
+        ((bitrate * ratio) as u32).max(1)
     }
 
     #[inline]
     fn calc_q_values(ratio: f32) -> (u32, u32) {
+        // Below the normal adaptive floor, trade detail for frame cadence.
+        if ratio < 0.1 {
+            return (36, 63);
+        }
         let b = (ratio * 100.0) as u32;
         let b = std::cmp::min(b, 200);
         let q_min1 = 24;

@@ -21,6 +21,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../utils/multi_window_manager.dart';
+import '../../utils/session_mini_window.dart';
 import 'stage1_home_style.dart';
 
 const double _kTabBarHeight = kDesktopRemoteTabBarHeight;
@@ -413,6 +414,9 @@ class _DesktopTabState extends State<DesktopTab>
   }
 
   _saveFrame({bool? flush}) async {
+    if (tabType == DesktopTabType.remoteScreen && sessionMiniWindow.temporaryFrame) {
+      return;
+    }
     try {
       if (tabType == DesktopTabType.main) {
         await saveWindowPosition(WindowType.Main, flush: flush);
@@ -669,9 +673,9 @@ class _DesktopTabState extends State<DesktopTab>
                         ),
                         Offstage(
                             offstage: !showTitle,
-                            child: const Text(
-                              "RustDesk",
-                              style: TextStyle(fontSize: 13),
+                            child: Text(
+                              showTitle ? displayBrandName : '',
+                              style: const TextStyle(fontSize: 13),
                             ).marginOnly(left: 2))
                       ]).marginOnly(
                         left: 5,

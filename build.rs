@@ -1,5 +1,29 @@
 #[cfg(windows)]
 fn build_windows() {
+    #[cfg(feature = "vram")]
+    {
+        let path = "src/server/video_service/qsv.cc";
+        let root = std::env::var_os("VCPKG_INSTALLED_ROOT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(std::env::var_os("VCPKG_ROOT").unwrap()).join("installed")
+            });
+        let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            _ => "x86",
+        };
+        println!("cargo:rerun-if-changed={path}");
+        let mut qsv = cc::Build::new();
+        if cfg!(feature = "perf-diagnostics") {
+            qsv.define("RR_PERF_TEST", None);
+        }
+        qsv.cpp(true)
+            .std("c++17")
+            .include(root.join(format!("{arch}-windows-static/include")))
+            .file(path)
+            .compile("rr_qsv");
+    }
     let file = "src/platform/windows.cc";
     let file2 = "src/platform/windows_delete_test_cert.cc";
     let mut build = cc::Build::new();
@@ -7,7 +31,13 @@ fn build_windows() {
         build.cpp(true).std("c++17").define("RUSTDESK_SCITER", None);
         println!("cargo:rerun-if-changed=flutter/windows/runner/service_control.h");
     }
-    build.file(file).file(file2).compile("windows");
+    println!("cargo:rerun-if-changed=src/platform/explorer_drop.cc");
+    println!("cargo:rustc-link-lib=uuid");
+    build
+        .file(file)
+        .file(file2)
+        .file("src/platform/explorer_drop.cc")
+        .compile("windows");
     println!("cargo:rustc-link-lib=WtsApi32");
     println!("cargo:rerun-if-changed={}", file);
     println!("cargo:rerun-if-changed={}", file2);
@@ -95,11 +125,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=RUSTREACH_WINDOWS_BUILD_ID");
     hbb_common::gen_version();
     install_android_deps();
-    #[cfg(all(windows, feature = "inline"))]
-    build_manifest();
-    #[cfg(windows)]
-    build_windows();
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    #[cfg(windows)]
+    if target_os == "windows" {
+        #[cfg(feature = "inline")]
+        build_manifest();
+        build_windows();
+    }
     if target_os == "macos" {
         #[cfg(target_os = "macos")]
         build_mac();

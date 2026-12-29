@@ -3,6 +3,8 @@ pub mod gdi;
 pub use gdi::CapturerGDI;
 pub mod hdr;
 pub mod mag;
+#[cfg(feature = "vram")]
+pub mod scale;
 
 use winapi::{
     shared::{
@@ -50,6 +52,16 @@ enum FrameState {
     Mapped,
 }
 
+fn same_readback(a: &D3D11_TEXTURE2D_DESC, b: &D3D11_TEXTURE2D_DESC) -> bool {
+    a.Width == b.Width
+        && a.Height == b.Height
+        && a.Format == b.Format
+        && a.ArraySize == b.ArraySize
+        && a.MipLevels == b.MipLevels
+        && a.SampleDesc.Count == b.SampleDesc.Count
+        && a.SampleDesc.Quality == b.SampleDesc.Quality
+}
+
 pub struct Capturer {
     device: ComPtr<ID3D11Device>,
     display: Display,
@@ -57,6 +69,7 @@ pub struct Capturer {
     duplication: ComPtr<IDXGIOutputDuplication>,
     fastlane: bool,
     surface: ComPtr<IDXGISurface>,
+    readback: ComPtr<ID3D11Texture2D>,
     texture: ComPtr<ID3D11Texture2D>,
     width: usize,
     height: usize,
@@ -175,6 +188,7 @@ impl Capturer {
             fastlane: desc.DesktopImageInSystemMemory == TRUE
                 && desc.ModeDesc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT,
             surface: ComPtr(ptr::null_mut()),
+            readback: ComPtr(ptr::null_mut()),
             texture: ComPtr(ptr::null_mut()),
             width: display.width() as usize,
             height: display.height() as usize,
@@ -455,29 +469,47 @@ impl Capturer {
         Ok(())
     }
 
+    unsafe fn acquire_desktop(&mut self, timeout: UINT) -> io::Result<ComPtr<IDXGIResource>> {
+        // A cursor-only notification can arrive just before a desktop update.
+        // Reacquire within the original deadline instead of sleeping a whole tick.
+        let start = std::time::Instant::now();
+        let mut remaining = timeout;
+        let mut retries = 0;
+        loop {
+            self.release_frame()?;
+            let mut raw = ptr::null_mut();
+            let mut info = mem::MaybeUninit::<DXGI_OUTDUPL_FRAME_INFO>::uninit();
+            wrap_hresult((*self.duplication.0).AcquireNextFrame(
+                remaining,
+                info.as_mut_ptr(),
+                &mut raw,
+            ))?;
+            self.frame_state = FrameState::Acquired;
+            let frame = ComPtr(raw);
+            let info = info.assume_init();
+            if info.AccumulatedFrames != 0 && *info.LastPresentTime.QuadPart() != 0 {
+                return Ok(frame);
+            }
+            remaining = timeout.saturating_sub(start.elapsed().as_millis() as UINT);
+            if remaining == 0 || retries >= 3 {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            retries += 1;
+        }
+    }
+
     unsafe fn load_frame(&mut self, timeout: UINT) -> io::Result<(*const u8, i32)> {
-        if self.duplication.0.is_null() {
+        if self.duplication.is_null() {
             return Err(io::ErrorKind::AddrNotAvailable.into());
         }
-        let mut frame = ptr::null_mut();
-        #[allow(invalid_value)]
-        let mut info = mem::MaybeUninit::uninit().assume_init();
-
-        wrap_hresult((*self.duplication.0).AcquireNextFrame(timeout, &mut info, &mut frame))?;
-        self.frame_state = FrameState::Acquired;
-        let frame = ComPtr(frame);
-
-        if *info.LastPresentTime.QuadPart() == 0 {
-            return Err(std::io::ErrorKind::WouldBlock.into());
-        }
-
+        let frame = self.acquire_desktop(timeout)?;
         #[allow(invalid_value)]
         let mut rect = mem::MaybeUninit::uninit().assume_init();
         if self.fastlane {
             wrap_hresult((*self.duplication.0).MapDesktopSurface(&mut rect))?;
             self.frame_state = FrameState::Mapped;
         } else {
-            self.surface = ComPtr(self.ohgodwhat(frame.0)?);
+            self.copy_to_readback(frame.0)?;
             wrap_hresult((*self.surface.0).Map(&mut rect, DXGI_MAP_READ))?;
             self.frame_state = FrameState::Mapped;
         }
@@ -485,16 +517,15 @@ impl Capturer {
     }
 
     // copy from GPU memory to system memory
-    unsafe fn ohgodwhat(&mut self, frame: *mut IDXGIResource) -> io::Result<*mut IDXGISurface> {
+    unsafe fn copy_to_readback(&mut self, frame: *mut IDXGIResource) -> io::Result<()> {
         let mut texture: *mut ID3D11Texture2D = ptr::null_mut();
-        (*frame).QueryInterface(
+        wrap_hresult((*frame).QueryInterface(
             &IID_ID3D11Texture2D,
             &mut texture as *mut *mut _ as *mut *mut _,
-        );
+        ))?;
         let texture = ComPtr(texture);
 
-        #[allow(invalid_value)]
-        let mut texture_desc = mem::MaybeUninit::uninit().assume_init();
+        let mut texture_desc: D3D11_TEXTURE2D_DESC = mem::zeroed();
         (*texture.0).GetDesc(&mut texture_desc);
 
         let mut source = texture.0;
@@ -508,24 +539,31 @@ impl Capturer {
         texture_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         texture_desc.MiscFlags = 0;
 
-        let mut readable = ptr::null_mut();
-        wrap_hresult((*self.device.0).CreateTexture2D(
-            &mut texture_desc,
-            ptr::null(),
-            &mut readable,
-        ))?;
-        (*readable).SetEvictionPriority(DXGI_RESOURCE_PRIORITY_MAXIMUM);
-        let readable = ComPtr(readable);
-
-        let mut surface = ptr::null_mut();
-        (*readable.0).QueryInterface(
-            &IID_IDXGISurface,
-            &mut surface as *mut *mut _ as *mut *mut _,
-        );
-
-        (*self.context.0).CopyResource(readable.0 as *mut _, source as *mut _);
-
-        Ok(surface)
+        // The previous readback has already been unmapped by acquire_desktop.
+        // Retain only our own staging allocation, never the duplication resource.
+        let mut old: D3D11_TEXTURE2D_DESC = mem::zeroed();
+        if !self.readback.is_null() {
+            (*self.readback.0).GetDesc(&mut old);
+        }
+        if self.readback.is_null() || !same_readback(&old, &texture_desc) {
+            let mut readable = ptr::null_mut();
+            wrap_hresult((*self.device.0).CreateTexture2D(
+                &texture_desc,
+                ptr::null(),
+                &mut readable,
+            ))?;
+            let readable = ComPtr(readable);
+            (*readable.0).SetEvictionPriority(DXGI_RESOURCE_PRIORITY_MAXIMUM);
+            let mut surface = ptr::null_mut();
+            wrap_hresult((*readable.0).QueryInterface(
+                &IID_IDXGISurface,
+                &mut surface as *mut *mut _ as *mut *mut _,
+            ))?;
+            self.surface = ComPtr(surface);
+            self.readback = readable;
+        }
+        (*self.context.0).CopyResource(self.readback.0 as *mut _, source as *mut _);
+        Ok(())
     }
 
     pub fn frame<'a>(&'a mut self, timeout: UINT) -> io::Result<Frame<'a>> {
@@ -562,7 +600,6 @@ impl Capturer {
                         }
                     }
                 } else {
-                    self.release_frame()?;
                     let r = self.load_frame(timeout)?;
                     let rotate = match self.display.rotation() {
                         DXGI_MODE_ROTATION_IDENTITY | DXGI_MODE_ROTATION_UNSPECIFIED => kRotate0,
@@ -610,19 +647,7 @@ impl Capturer {
             if self.duplication.0.is_null() {
                 return Err(std::io::ErrorKind::AddrNotAvailable.into());
             }
-            self.release_frame()?;
-            let mut frame = ptr::null_mut();
-            #[allow(invalid_value)]
-            let mut info = mem::MaybeUninit::uninit().assume_init();
-
-            wrap_hresult((*self.duplication.0).AcquireNextFrame(timeout, &mut info, &mut frame))?;
-            self.frame_state = FrameState::Acquired;
-            let frame = ComPtr(frame);
-
-            if info.AccumulatedFrames == 0 || *info.LastPresentTime.QuadPart() == 0 {
-                return Err(std::io::ErrorKind::WouldBlock.into());
-            }
-
+            let frame = self.acquire_desktop(timeout)?;
             let mut texture: *mut ID3D11Texture2D = ptr::null_mut();
             (*frame.0).QueryInterface(
                 &IID_ID3D11Texture2D,
@@ -721,7 +746,7 @@ impl Capturer {
         }
     }
 
-    fn release_frame(&mut self) -> io::Result<()> {
+    pub(crate) fn release_frame(&mut self) -> io::Result<()> {
         if self.duplication.is_null() {
             return Ok(());
         }

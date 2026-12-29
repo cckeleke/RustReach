@@ -506,6 +506,18 @@ unsafe fn find_d3d_compile() -> Result<D3DCompileFn, String> {
     Ok(mem::transmute::<_, D3DCompileFn>(f))
 }
 
+#[cfg(feature = "vram")]
+pub(super) unsafe fn compile_scale_shaders(
+    vs: &str,
+    ps: &str,
+) -> io::Result<(ComPtr<ID3DBlob>, ComPtr<ID3DBlob>)> {
+    let compile = load_d3d_compile()?;
+    Ok((
+        compile_shader(compile, vs, b"vs_4_0\0")?,
+        compile_shader(compile, ps, b"ps_4_0\0")?,
+    ))
+}
+
 unsafe fn compile_shader(
     compile: D3DCompileFn,
     src: &str,

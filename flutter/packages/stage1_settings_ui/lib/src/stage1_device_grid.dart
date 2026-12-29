@@ -11,7 +11,6 @@ class Stage1EmptySearch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final zh = translate('Connect') == '连接';
-    final dark = Theme.of(context).brightness == Brightness.dark;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(35),
       child: Center(
@@ -23,9 +22,7 @@ class Stage1EmptySearch extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: TextStyle(
                     fontSize: 13,
-                    color: dark
-                        ? const Color(0xffbdc6d7)
-                        : const Color(0xff626d83))),
+                    color: Stage1HomeStyle.secondaryText(context))),
             TextButton(
                 style: TextButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -69,10 +66,10 @@ class Stage1RecentLayout extends InheritedWidget {
                       : (zh ? '全部记录' : translate('Recent sessions')),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
                 ),
               ),
-              const SizedBox(width: 9),
+              const SizedBox(width: 8),
               Text('$count', style: const TextStyle(fontSize: 13)),
             ]),
           ),
@@ -107,10 +104,8 @@ class Stage1DeviceGrid extends StatelessWidget {
         final wide = box.maxWidth >= 660;
         final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
         final zh = translate('Connect') == '连接';
-        final dark = Theme.of(context).brightness == Brightness.dark;
-        final line = dark ? const Color(0xff373e50) : const Color(0xffe2e6ef);
-        final ink = dark ? const Color(0xfff2f4ff) : const Color(0xff191f35);
-        final sub = dark ? const Color(0xffbdc6d7) : const Color(0xff626d83);
+        final line = Stage1HomeStyle.line(context);
+        final sub = Stage1HomeStyle.secondaryText(context);
         final combined = onManage != null;
         final cards = !combined
             ? count
@@ -132,12 +127,8 @@ class Stage1DeviceGrid extends StatelessWidget {
                         child: Text(label,
                             overflow: TextOverflow.ellipsis,
                             maxLines: 1,
-                            style: TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0,
-                                color: ink))),
-                    const SizedBox(width: 9),
+                            style: Stage1HomeStyle.sectionTitle(context))),
+                    const SizedBox(width: 8),
                     Text('$number', style: TextStyle(fontSize: 13, color: sub)),
                   ])),
                   if (action != null)
@@ -151,15 +142,20 @@ class Stage1DeviceGrid extends StatelessWidget {
                             foregroundColor: sub),
                         onPressed: action,
                         child: Row(mainAxisSize: MainAxisSize.min, children: [
-                          if (!second)
-                            const Icon(Icons.edit_outlined, size: 15),
+                          if (!second) ...[
+                            const Icon(Icons.tune_rounded, size: 16),
+                            const SizedBox(width: 6),
+                          ],
                           Text(
                               second
                                   ? (zh ? '查看全部' : translate('Show all'))
                                   : (zh ? '管理' : translate('Change view')),
                               style: const TextStyle(
                                   fontSize: 13, letterSpacing: 0)),
-                          if (second) const Icon(Icons.chevron_right, size: 15),
+                          if (second) ...[
+                            const SizedBox(width: 4),
+                            const Icon(Icons.chevron_right_rounded, size: 16),
+                          ],
                         ])),
                 ])),
           ));

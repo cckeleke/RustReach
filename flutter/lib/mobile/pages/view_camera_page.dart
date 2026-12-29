@@ -1,4 +1,9 @@
+import '../widgets/session_controls.dart';
 import 'dart:async';
+import '../../desktop/widgets/stage1_session_ui.dart' show Stage1SessionToolbar;
+import '../../desktop/widgets/stage1_quality_options.dart'
+    show Stage1CustomQuality;
+import '../widgets/quality_choices.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -191,7 +196,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
   Widget build(BuildContext context) {
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
-    final showActionButton = !_showBar || keyboardIsVisible || _showGestureHelp;
+    final showActionButton = (!isMobile && !_showBar) || keyboardIsVisible || _showGestureHelp;
 
     return WillPopScope(
       onWillPop: () async {
@@ -211,9 +216,9 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                     (keyboardIsVisible || _showGestureHelp)
                         ? Icons.expand_more
                         : Icons.expand_less,
-                    color: Colors.white,
+                    color: Theme.of(context).colorScheme.onPrimary,
                   ),
-                  backgroundColor: MyTheme.accent,
+                  backgroundColor: Theme.of(context).colorScheme.primary,
                   onPressed: () {
                     setState(() {
                       if (keyboardIsVisible) {
@@ -238,13 +243,14 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                           gFFI.ffiModel.tryShowAndroidActionsOverlay();
                           return Offstage();
                         }(),
-                  _bottomWidget(),
+                  if (!isMobile) _bottomWidget(),
                   gFFI.ffiModel.pi.isSet.isFalse
                       ? emptyOverlay(MyTheme.canvasColor)
                       : Offstage(),
                 ],
               )),
-          body: Obx(
+          body: Stack(fit: StackFit.expand, children: [
+            Obx(
             () => getRawPointerAndKeyBody(Overlay(
               initialEntries: [
                 OverlayEntry(builder: (context) {
@@ -262,13 +268,16 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                         }
                         return Container(
                           color: MyTheme.canvasColor,
-                          child: inputModel.isPhysicalMouse.value
+                          child: Stack(fit: StackFit.expand, children: [
+                            inputModel.isPhysicalMouse.value
                               ? getBodyForMobile()
                               : RawTouchGestureDetectorRegion(
                                   child: getBodyForMobile(),
                                   ffi: gFFI,
                                   isCamera: true,
                                 ),
+                            MobileSessionMonitor(ffi: gFFI),
+                          ]),
                         );
                       }),
                     ),
@@ -276,7 +285,31 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                 })
               ],
             )),
-          )),
+          ),
+            if (isMobile && !keyboardIsVisible)
+              Obx(() {
+                final model = gFFI.ffiModel;
+                if (!model.pi.isSet.value || model.waitForFirstImage.value ||
+                    model.pi.displays.isEmpty) return const SizedBox.shrink();
+                return sessionControls(context,
+                  camera: true,
+                  disconnect: () => clientClose(sessionId, gFFI),
+                  chat: () async {
+                    final voice = isAndroid && await gFFI.invokeMethod('get_value', 'KEY_IS_SUPPORT_VOICE_CALL');
+                    if (!mounted) return;
+                    if (voice) {
+                      showChatOptions(widget.id);
+                    } else {
+                      onPressedTextChat(widget.id);
+                    }
+                  },
+                  settings: (close) => _displaySettings(context, widget.id,
+                      gFFI.dialogManager, close),
+                  more: () => [..._getMobileActionMenus(),
+                    ...toolbarControls(context, widget.id, gFFI)],
+                );
+              }),
+          ])),
     );
   }
 
@@ -295,65 +328,60 @@ class _ViewCameraPageState extends State<ViewCameraPage>
   }
 
   Widget getBottomAppBar() {
-    return BottomAppBar(
-      elevation: 10,
-      color: MyTheme.accent,
-      child: Row(
-        mainAxisSize: MainAxisSize.max,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: <Widget>[
-          Row(
-              children: <Widget>[
-                    IconButton(
-                      color: Colors.white,
-                      icon: Icon(Icons.clear),
-                      onPressed: () {
-                        clientClose(sessionId, gFFI);
-                      },
-                    ),
-                    if (bind.mainGetBuildinOption(
-                            key: kOptionHideToolbarDisplaySettings) !=
-                        'Y')
-                      IconButton(
-                        color: Colors.white,
-                        icon: Icon(Icons.tv),
-                        onPressed: () {
-                          setState(() => _showEdit = false);
-                          showOptions(context, widget.id, gFFI.dialogManager);
-                        },
-                      )
-                  ] +
-                  (isWeb
-                      ? []
-                      : <Widget>[
-                          futureBuilder(
-                              future: gFFI.invokeMethod(
-                                  "get_value", "KEY_IS_SUPPORT_VOICE_CALL"),
-                              hasData: (isSupportVoiceCall) => IconButton(
-                                    color: Colors.white,
-                                    icon: isAndroid && isSupportVoiceCall
-                                        ? SvgPicture.asset('assets/chat.svg',
-                                            colorFilter: ColorFilter.mode(
-                                                Colors.white, BlendMode.srcIn))
-                                        : Icon(Icons.message),
-                                    onPressed: () =>
-                                        isAndroid && isSupportVoiceCall
-                                            ? showChatOptions(widget.id)
-                                            : onPressedTextChat(widget.id),
-                                  ))
-                        ]) +
-                  [
-                    IconButton(
-                      color: Colors.white,
-                      icon: Icon(Icons.more_vert),
-                      onPressed: () {
-                        setState(() => _showEdit = false);
-                        showActions(widget.id);
-                      },
-                    ),
-                  ]),
-          Obx(() => IconButton(
-                color: Colors.white,
+    final colors = Theme.of(context).colorScheme;
+    return SafeArea(
+        top: false,
+        minimum: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Stage1SessionToolbar(
+          axis: Axis.horizontal,
+          disconnect: IconButton(
+              color: colors.error,
+              tooltip: translate('Close'),
+              icon: const Icon(Icons.close_rounded),
+              onPressed: () => clientClose(sessionId, gFFI)),
+          actions: <Widget>[
+                if (bind.mainGetBuildinOption(
+                        key: kOptionHideToolbarDisplaySettings) !=
+                    'Y')
+                  IconButton(
+                    color: colors.onSurface,
+                    icon: Icon(Icons.tv),
+                    onPressed: () {
+                      setState(() => _showEdit = false);
+                      showOptions(context, widget.id, gFFI.dialogManager);
+                    },
+                  )
+              ] +
+              (isWeb
+                  ? []
+                  : <Widget>[
+                      futureBuilder(
+                          future: gFFI.invokeMethod(
+                              "get_value", "KEY_IS_SUPPORT_VOICE_CALL"),
+                          hasData: (isSupportVoiceCall) => IconButton(
+                                color: colors.onSurface,
+                                icon: isAndroid && isSupportVoiceCall
+                                    ? SvgPicture.asset('assets/chat.svg',
+                                        colorFilter: ColorFilter.mode(
+                                            colors.onSurface, BlendMode.srcIn))
+                                    : Icon(Icons.message),
+                                onPressed: () => isAndroid && isSupportVoiceCall
+                                    ? showChatOptions(widget.id)
+                                    : onPressedTextChat(widget.id),
+                              ))
+                    ]) +
+              [
+                IconButton(
+                  color: colors.onSurface,
+                  icon: Icon(Icons.more_vert),
+                  onPressed: () {
+                    setState(() => _showEdit = false);
+                    showActions(widget.id);
+                  },
+                ),
+              ],
+          trailing: Obx(() => IconButton(
+                color: colors.onSurface,
                 icon: Icon(Icons.expand_more),
                 onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
                     ? null
@@ -361,9 +389,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                         setState(() => _showBar = !_showBar);
                       },
               )),
-        ],
-      ),
-    );
+        ));
   }
 
   Widget getBodyForMobile() {
@@ -372,11 +398,6 @@ class _ViewCameraPageState extends State<ViewCameraPage>
         child: Stack(children: () {
           final paints = [
             ImagePaint(),
-            Positioned(
-              top: 10,
-              right: 10,
-              child: QualityMonitor(gFFI.qualityMonitorModel),
-            ),
             SizedBox(
               width: 0,
               height: 0,
@@ -528,7 +549,9 @@ class _ViewCameraPageState extends State<ViewCameraPage>
       return;
     }
     final menus = [
-      makeTextMenu('Text chat', Icon(Icons.message, color: MyTheme.accent),
+      makeTextMenu(
+          'Text chat',
+          Icon(Icons.message, color: Theme.of(context).colorScheme.primary),
           () => onPressedTextChat(widget.id)),
       isInVoice
           ? makeTextMenu(
@@ -544,7 +567,8 @@ class _ViewCameraPageState extends State<ViewCameraPage>
               'Voice call',
               SvgPicture.asset(
                 'assets/call_wait.svg',
-                colorFilter: ColorFilter.mode(MyTheme.accent, BlendMode.srcIn),
+                colorFilter: ColorFilter.mode(
+                    Theme.of(context).colorScheme.primary, BlendMode.srcIn),
               ),
               onPressVoiceCall),
     ];
@@ -587,6 +611,17 @@ class ImagePaint extends StatelessWidget {
 
 void showOptions(
     BuildContext context, String id, OverlayDialogManager dialogManager) async {
+  late VoidCallback dismiss;
+  final content = await _displaySettings(context,id,dialogManager,()=>dismiss());
+  if (!context.mounted) return;
+  dialogManager.show((setState, close, context) {
+    dismiss = () => close();
+    return CustomAlertDialog(content: content);
+  }, clickMaskDismiss: true, backDismiss: true).then((_) => _disableAndroidSoftKeyboard());
+}
+
+Future<Widget> _displaySettings(
+    BuildContext context, String id, OverlayDialogManager dialogManager, VoidCallback close) async {
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
   final image = gFFI.ffiModel.getConnectionImageText();
@@ -596,27 +631,23 @@ void showOptions(
   if (pi.displays.length > 1 && pi.currentDisplay != kAllDisplayValue) {
     final cur = pi.currentDisplay;
     final children = <Widget>[];
-    final isDarkTheme = MyTheme.currentThemeMode() == ThemeMode.dark;
-    final numColorSelected = Colors.white;
-    final numColorUnselected = isDarkTheme ? Colors.grey : Colors.black87;
-    // We can't use `Theme.of(context).primaryColor` here, the color is:
-    // - light theme: 0xff2196f3 (Colors.blue)
-    // - dark theme: 0xff212121 (the canvas color?)
-    final numBgSelected =
-        Theme.of(context).colorScheme.primary.withOpacity(0.6);
+    final palette = Theme.of(context).colorScheme;
+    final numColorSelected = palette.onPrimary;
+    final numColorUnselected = palette.onSurface;
+    final numBgSelected = palette.primary;
     for (var i = 0; i < pi.displays.length; ++i) {
       children.add(InkWell(
           onTap: () {
             if (i == cur) return;
             openMonitorInTheSameTab(i, gFFI, pi);
-            gFFI.dialogManager.dismissAll();
+            close();
           },
           child: Ink(
-              width: 40,
-              height: 40,
+              width: 48,
+              height: 48,
               decoration: BoxDecoration(
                   border: Border.all(color: Theme.of(context).hintColor),
-                  borderRadius: BorderRadius.circular(2),
+                  borderRadius: BorderRadius.circular(10),
                   color: i == cur ? numBgSelected : null),
               child: Center(
                   child: Text((i + 1).toString(),
@@ -640,12 +671,12 @@ void showOptions(
   List<TRadioMenu<String>> viewStyleRadios =
       await toolbarViewStyle(context, id, gFFI);
   List<TRadioMenu<String>> imageQualityRadios =
-      await toolbarImageQuality(context, id, gFFI);
+      await toolbarImageQuality(context, id, gFFI, inlineCustom: isMobile);
   List<TRadioMenu<String>> codecRadios = await toolbarCodec(context, id, gFFI);
   List<TToggleMenu> displayToggles =
       await toolbarDisplayToggle(context, id, gFFI);
 
-  dialogManager.show((setState, close, context) {
+
     var viewStyle =
         (viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '').obs;
     var imageQuality =
@@ -665,18 +696,45 @@ void showOptions(
                   }
                 : null)),
       const Divider(color: MyTheme.border),
-      for (var e in imageQualityRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            imageQuality.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null) imageQuality.value = v;
-                  }
-                : null)),
+      if (isMobile && imageQualityRadios.isNotEmpty)
+        Obx(() => QualityChoices(
+              selected: imageQuality.value,
+              labels: {
+                for (final item in imageQualityRadios) item.value: item.child
+              },
+              onSelected: (value) {
+                final item =
+                    imageQualityRadios.firstWhere((e) => e.value == value);
+                if (item.onChanged == null || value == imageQuality.value) {
+                  return;
+                }
+                item.onChanged!(value);
+                imageQuality.value = value;
+              },
+              chinese: translate('Connect') == '连接',
+            ))
+      else
+        for (var e in imageQualityRadios)
+          Obx(() => getRadio<String>(
+              e.child,
+              e.value,
+              imageQuality.value,
+              e.onChanged != null
+                  ? (v) {
+                      e.onChanged?.call(v);
+                      if (v != null) imageQuality.value = v;
+                    }
+                  : null)),
       const Divider(color: MyTheme.border),
+      if (isMobile && imageQualityRadios.isNotEmpty)
+        Obx(() => Stage1CustomQuality(
+              key: ValueKey(imageQuality.value),
+              id: id,
+              ffi: gFFI,
+              showBitrate: imageQuality.value == kRemoteImageQualityCustom,
+              applyOnLoad: imageQuality.value == kRemoteImageQualityCustom &&
+                  imageQualityRadios.first.groupValue != kRemoteImageQualityCustom,
+            )),
       for (var e in codecRadios)
         Obx(() => getRadio<String>(
             e.child,
@@ -716,14 +774,10 @@ void showOptions(
       popupDialogMenus.add(const Divider(color: MyTheme.border));
     }
 
-    return CustomAlertDialog(
-      content: Column(
+    return Column(
           mainAxisSize: MainAxisSize.min,
-          children: displays + radios + popupDialogMenus + toggles),
-    );
-  }, clickMaskDismiss: true, backDismiss: true).then((value) {
-    _disableAndroidSoftKeyboard();
-  });
+          children: displays + radios + popupDialogMenus + toggles);
+
 }
 
 class FABLocation extends FloatingActionButtonLocation {

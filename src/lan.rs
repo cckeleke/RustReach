@@ -23,14 +23,32 @@ use std::{
 };
 
 mod discovery;
+#[cfg(windows)]
+mod direct;
+#[cfg(windows)]
+pub(crate) use direct::recent_addresses;
+#[cfg(all(windows, feature = "flutter"))]
+pub(crate) use direct::{finish_lan_switch, lan_switch_ip, start_lan_switch, LanReturn};
 
 type Message = RendezvousMessage;
 
 #[cfg(not(target_os = "ios"))]
 pub(super) fn start_listening() -> ResultType<()> {
     let addr = SocketAddr::from(([0, 0, 0, 0], get_broadcast_port()));
-    let socket = std::net::UdpSocket::bind(addr)?;
+    let socket = std::net::UdpSocket::bind(addr).map_err(|err| {
+        if crate::video_timing::testing() {
+            crate::video_timing::metric(format_args!("lan listener_error={:?}", err.kind()));
+        }
+        err
+    })?;
     socket.set_read_timeout(Some(std::time::Duration::from_millis(1000)))?;
+    #[cfg(windows)]
+    let portable = !crate::platform::is_installed();
+    #[cfg(not(windows))]
+    let portable = false;
+    if crate::video_timing::testing() {
+        crate::video_timing::metric(format_args!("lan listening=true portable={portable}"));
+    }
     log::info!("lan discovery listener started");
     loop {
         let mut buf = [0; 2048];
@@ -45,7 +63,13 @@ pub(super) fn start_listening() -> ResultType<()> {
                             )
                         {
                             let id = Config::get_id();
-                            if p.id == id {
+                            if p.id == id
+                                || (portable
+                                    && (config::option2bool(
+                                        "stop-service",
+                                        &Config::get_option("stop-service"),
+                                    ) || !local_sender(addr.ip())))
+                            {
                                 continue;
                             }
                             if let Some(self_addr) = get_ipaddr_by_peer(&addr) {
@@ -57,10 +81,18 @@ pub(super) fn start_listening() -> ResultType<()> {
                                 }
                                 let peer = PeerDiscovery {
                                     cmd: "pong".to_owned(),
-                                    mac: get_mac(&self_addr),
+                                    mac: if portable {
+                                        String::new()
+                                    } else {
+                                        get_mac(&self_addr)
+                                    },
                                     id,
                                     hostname,
-                                    username: crate::platform::get_active_username(),
+                                    username: if portable {
+                                        String::new()
+                                    } else {
+                                        crate::platform::get_active_username()
+                                    },
                                     platform: whoami::platform().to_string(),
                                     ..Default::default()
                                 };
@@ -76,8 +108,41 @@ pub(super) fn start_listening() -> ResultType<()> {
     }
 }
 
+// Portable hosts only answer other machines on the same private IPv4 subnet.
+#[cfg(not(target_os = "ios"))]
+fn local_sender(sender: IpAddr) -> bool {
+    let IpAddr::V4(remote) = sender else {
+        return false;
+    };
+    if !remote.is_private() && !remote.is_link_local() {
+        return false;
+    }
+    let mut same_subnet = false;
+    for interface in default_net::get_interfaces() {
+        for ip in interface.ipv4 {
+            if ip.addr == remote {
+                return false;
+            }
+            same_subnet |= on_link(ip.addr, ip.netmask, remote);
+        }
+    }
+    same_subnet
+}
+
+fn on_link(local: Ipv4Addr, mask: Ipv4Addr, remote: Ipv4Addr) -> bool {
+    let mask = u32::from(mask);
+    mask != 0 && local != remote && (u32::from(local) & mask) == (u32::from(remote) & mask)
+}
+
 #[tokio::main(flavor = "current_thread")]
 pub async fn discover() -> ResultType<()> {
+    // A second scan would race the first scan's cache and offline flags.
+    static ACTIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_scan) = ACTIVE.try_lock() else {
+        return Ok(());
+    };
+    #[cfg(windows)]
+    direct::begin_scan();
     let sockets = create_broadcast_sockets();
     let peers = config::LanPeers::load().peers;
     send_query(&sockets)?;
@@ -314,9 +379,16 @@ async fn handle_received_peers(
                     let previous = peers.iter().position(|p| p.is_same_peer(&peer))
                         .or_else(|| peers.iter().position(|p| p.id == peer.id))
                         .map(|i| peers.remove(i));
+                    // Keep the actual UDP source even for portable peers without a MAC.
+                    #[cfg(windows)]
+                    let source = peer.ip_mac.keys().next().and_then(|ip| ip.parse().ok());
                     let Some(peer) = discovery::merge(peer, previous, peers.len()) else {
                         continue;
                     };
+                    #[cfg(windows)]
+                    if let Some(ip) = source {
+                        direct::remember(&peer.id, &peer.hostname, ip);
+                    }
                     peers.insert(0, peer);
                     if incremental && last_write_time.map(|t| t.elapsed().as_millis() > 300).unwrap_or(true) {
                         config::LanPeers::store(&peers);
@@ -332,8 +404,58 @@ async fn handle_received_peers(
         }
     }
 
+    if crate::video_timing::testing() {
+        let found = peers.iter().filter(|peer| peer.online).count();
+        crate::video_timing::metric(format_args!("lan found={found}"));
+    }
     config::LanPeers::store(&peers);
     #[cfg(feature = "flutter")]
     crate::flutter_ffi::main_load_lan_peers();
     Ok(())
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+
+    #[test]
+    fn same_subnet_excludes_self_and_other_networks() {
+        let local = Ipv4Addr::new(192, 168, 12, 5);
+        let mask = Ipv4Addr::new(255, 255, 255, 0);
+        assert!(on_link(local, mask, Ipv4Addr::new(192, 168, 12, 7)));
+        assert!(!on_link(local, mask, local));
+        assert!(!on_link(local, mask, Ipv4Addr::new(192, 168, 13, 5)));
+        assert!(!on_link(
+            local,
+            Ipv4Addr::UNSPECIFIED,
+            Ipv4Addr::new(10, 0, 0, 5)
+        ));
+        assert!(!local_sender(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1))));
+    }
+
+    #[test]
+    fn loopback_receives_portable_reply_without_mac_or_username() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut reply = Message::new();
+        reply.set_peer_discovery(PeerDiscovery {
+            cmd: "pong".into(),
+            id: "12345678".into(),
+            hostname: "fixture".into(),
+            platform: "Windows".into(),
+            ..Default::default()
+        });
+        tx.send_to(&reply.write_to_bytes().unwrap(), rx.local_addr().unwrap())
+            .unwrap();
+        let (sender, mut receiver) = channel(1);
+        let scan = Arc::new(discovery::Scan::new(
+            Instant::now() + std::time::Duration::from_millis(200),
+            sender,
+            HashMap::new(),
+        ));
+        wait_response(rx, Some(std::time::Duration::from_millis(10)), scan).unwrap();
+        let peer = discovery::merge(receiver.try_recv().unwrap(), None, 0).unwrap();
+        assert_eq!(peer.id, "12345678");
+        assert!(peer.online && peer.username.is_empty() && peer.ip_mac.is_empty());
+    }
 }

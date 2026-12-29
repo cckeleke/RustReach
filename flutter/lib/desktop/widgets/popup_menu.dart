@@ -128,6 +128,11 @@ class MenuConfig {
   final double? boxWidth;
   final Color commonColor;
 
+  Color indicatorColor(BuildContext context) =>
+      isDesktop && !isWeb && commonColor == MyTheme.accent
+          ? Theme.of(context).colorScheme.primary
+          : commonColor;
+
   const MenuConfig(
       {required this.commonColor,
       this.height = kMinInteractiveDimension,
@@ -275,7 +280,7 @@ class MenuEntryRadios<T> extends MenuEntryBase<T> {
                             icon: Icon(
                               Icons.check,
                               color: (opt.enabled ?? true.obs).isTrue
-                                  ? conf.commonColor
+                                  ? conf.indicatorColor(context)
                                   : Colors.grey,
                             ))
                         : const SizedBox.shrink()),
@@ -390,7 +395,7 @@ class MenuEntrySubRadios<T> extends MenuEntryBase<T> {
                                 onPressed: () {},
                                 icon: Icon(
                                   Icons.check,
-                                  color: conf.commonColor,
+                                  color: conf.indicatorColor(context),
                                 ))
                             : const SizedBox.shrink())),
                   )),
@@ -434,7 +439,7 @@ class MenuEntrySubRadios<T> extends MenuEntryBase<T> {
             alignment: Alignment.centerRight,
             child: Icon(
               Icons.keyboard_arrow_right,
-              color: conf.commonColor,
+              color: conf.indicatorColor(context),
             ),
           ))
         ]),
@@ -893,7 +898,10 @@ class _PopupSubMenuItemState<T> extends State<_PopupSubMenuItem<T>> {
 
   @override
   Widget build(BuildContext context) {
-    final highlight = Theme.of(context).colorScheme.onSurface.withOpacity(0.08);
+    final theme = Theme.of(context);
+    final highlight = isDesktop && !isWeb
+        ? theme.hoverColor
+        : theme.colorScheme.onSurface.withOpacity(0.08);
     final trigger = Obx(() => MouseRegion(
           onEnter: (_) => _hoverTrigger(true),
           onExit: (_) => _hoverTrigger(false),

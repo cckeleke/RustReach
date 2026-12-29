@@ -32,42 +32,11 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 
-abstract interface class SettingsPluginCapabilities {
-  List<String>? get providerIds;
-}
+import '../widgets/settings_plugin_center.dart';
+import '../widgets/windows_startup_row.dart';
+import '../../utils/multi_window_manager.dart';
 
-class SettingsPluginCenter extends StatelessWidget {
-  const SettingsPluginCenter({super.key, this.capabilities});
-  final SettingsPluginCapabilities? capabilities;
-
-  @override
-  Widget build(BuildContext context) {
-    final providers = capabilities?.providerIds;
-    final useChinese = translate('Connect') == '连接';
-    String status(String english, String chinese) =>
-        useChinese ? chinese : english;
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.extension_outlined, size: 36,
-              color: Theme.of(context).colorScheme.primary),
-          const SizedBox(height: 12),
-          Text(status('Plugins are not integrated in this version', '插件尚未集成'),
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          Text(providers == null || providers.isEmpty
-              ? status('No plugin providers are available. Plugin installation and loading are not supported.',
-                  '没有可用的插件提供方。当前版本不支持安装或加载插件。')
-              : status('Plugin providers are available, but installation and loading are not integrated.',
-                  '插件提供方已就绪，但当前版本尚未集成安装或加载功能。'),
-              textAlign: TextAlign.center),
-        ]),
-      ),
-    );
-  }
-}
+export '../widgets/settings_plugin_center.dart';
 
 const double _kTabWidth = 200;
 const double _kTabHeight = 42;
@@ -616,6 +585,29 @@ class _GeneralState extends State<_General> {
         return const Offstage();
       }
 
+      final startupTitle = translate('Connect') == '连接'
+          ? '无人值守'
+          : 'Unattended access';
+      WindowsStartupRow? startup;
+      if (isWindows && !isWeb) {
+        final installed = bind.mainIsInstalled();
+        if (installed || !bind.isDisableInstallation()) {
+          startup = WindowsStartupRow(
+            installed: installed,
+            serviceName: appName,
+            chinese: translate('Connect') == '连接',
+            enabled: !isOptionFixed(kOptionStopService) && serviceBtnEnabled.value,
+            openSetup: () async {
+              await rustDeskWinManager.closeAllSubWindows();
+              bind.mainGotoInstall();
+            },
+          );
+          if (installed) {
+            return _Card(title: startupTitle, children: [startup]);
+          }
+        }
+      }
+
       final button = _Button(serviceStop.value ? 'Start' : 'Stop', () {
           () async {
             serviceBtnEnabled.value = false;
@@ -626,9 +618,11 @@ class _GeneralState extends State<_General> {
             });
           }();
         }, enabled: serviceBtnEnabled.value, embedded: Stage1SettingsPanel.contains(context));
-      return _Card(title: 'Service', children: [
+      return _Card(title: startup == null ? 'Service' : startupTitle, children: [
+        if (startup != null) startup,
         if (Stage1SettingsPanel.contains(context))
-          Stage1SettingRow(label: "RustReach ${translate('Service')}", control: button)
+        Stage1SettingRow(label: startup == null ? "RustReach ${translate('Service')}" :
+            (translate('Connect') == '连接' ? '临时接收远控' : 'Temporary incoming access'), control: button)
         else button,
       ]);
     });
@@ -959,14 +953,32 @@ class _GeneralState extends State<_General> {
         }
       }
 
-      final directoryPath = GestureDetector(
-        onTap: user_dir_exists ? () => launchUrl(Uri.file(user_dir)) : null,
-        child: Text(user_dir,
-            softWrap: true,
-            style: user_dir_exists
-                ? const TextStyle(decoration: TextDecoration.underline)
-                : null),
-      );
+      final theme = Theme.of(context);
+      Widget directoryRow(String label, String path, bool exists,
+          {bool editable = false}) {
+        return Padding(
+          padding: EdgeInsets.only(left: embedded ? 16 : _kContentHMargin),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 52),
+            child: Row(children: [
+              SizedBox(width: 84, child: Text(label,
+                  style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600))),
+              const SizedBox(width: 8),
+              Expanded(child: Tooltip(message: path, child: InkWell(
+                onTap: exists ? () => launchUrl(Uri.file(path)) : null,
+                child: Text(path, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant)),
+              ))),
+              if (editable) ...[
+                const SizedBox(width: 8),
+                OutlinedButton(onPressed: directoryFixed ? null : changeDirectory,
+                    child: Text(translate('Change'))),
+              ],
+            ]),
+          ),
+        );
+      }
       return _Card(title: 'Recording', children: [
         if (!bind.isOutgoingOnly())
           _OptionCheckBox(context, 'Automatically record incoming sessions',
@@ -976,52 +988,10 @@ class _GeneralState extends State<_General> {
               kOptionAllowAutoRecordOutgoing,
               isServer: false),
         if (showRootDir && !bind.isOutgoingOnly())
-          Row(
-            children: [
-              Text(
-                  '${translate(bind.isIncomingOnly() ? "Directory" : "Incoming")}:'),
-              Expanded(
-                child: GestureDetector(
-                    onTap: root_dir_exists
-                        ? () => launchUrl(Uri.file(root_dir))
-                        : null,
-                    child: Text(
-                      root_dir,
-                      softWrap: true,
-                      style: root_dir_exists
-                          ? const TextStyle(
-                              decoration: TextDecoration.underline)
-                          : null,
-                    )).marginOnly(left: 10),
-              ),
-            ],
-          ).marginOnly(left: _kContentHMargin),
+          directoryRow(translate(bind.isIncomingOnly() ? 'Directory' : 'Incoming'),
+              root_dir, root_dir_exists),
         if (!(showRootDir && bind.isIncomingOnly()))
-          if (embedded)
-            Stage1SettingRow(
-              label: directoryLabel,
-              control: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  directoryPath,
-                  OutlinedButton(
-                    onPressed: directoryFixed ? null : changeDirectory,
-                    child: Text(translate('Change')),
-                  ),
-                ],
-              ),
-            )
-          else
-            Row(
-              children: [
-                Text('$directoryLabel:'),
-                Expanded(child: directoryPath.marginOnly(left: 10)),
-                ElevatedButton(
-                  onPressed: directoryFixed ? null : changeDirectory,
-                  child: Text(translate('Change')),
-                ).marginOnly(left: 5),
-              ],
-            ).marginOnly(left: _kContentHMargin),
+          directoryRow(directoryLabel, user_dir, user_dir_exists, editable: true),
       ]);
     });
   }
@@ -1307,6 +1277,12 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           tfa,
           bot,
           trust,
+          _OptionCheckBox(
+            context,
+            'Require local approval after password verification for untrusted devices',
+            kOptionAllowApproveNewDevices,
+            enabled: !locked,
+          ).marginOnly(left: 30),
           if (mainGetBoolOptionSync(kOptionEnableTrustedDevices))
             trustedDeviceExpiration(
               enabled: !locked,
@@ -1641,6 +1617,16 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
     return [
       _OptionCheckBox(context, 'Enable direct IP access', kOptionDirectServer,
           update: update, enabled: !locked),
+      if (isWindows)
+        Obx(() => Get.find<RxBool>(tag: 'stop-service').value && mainGetBoolOptionSync(kOptionDirectServer)
+            ? TextButton.icon(
+                icon: const Icon(Icons.warning_amber_rounded),
+                label: Text(translate('Connect') == '连接'
+                    ? '接收已停止，IP 直连不可用。恢复接收'
+                    : 'Direct IP unavailable. Resume receiving'),
+                onPressed: locked || isOptionFixed(kOptionStopService)
+                    ? null : () => start_service(true))
+            : const SizedBox.shrink()),
       () {
         // Simple temp wrapper for PR check
         tmpWrapper() {
@@ -1699,12 +1685,12 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
       }(),
       if (isWindows && !isWeb && !bind.isOutgoingOnly() &&
           mainGetBoolOptionSync(kOptionDirectServer))
-        DirectIpFirewallButton(
-          enabled: !locked,
+        Obx(() => DirectIpFirewallButton(
+          enabled: !Get.find<RxBool>(tag: 'stop-service').value && !locked,
           chinese: translate('Connect') == '连接',
           readSavedPort: () =>
               bind.mainGetOptionSync(key: kOptionDirectAccessPort),
-        ).marginOnly(left: _kContentHMargin, right: _kContentHMargin),
+        )).marginOnly(left: _kContentHMargin, right: _kContentHMargin),
     ];
   }
 
@@ -3032,7 +3018,7 @@ Widget _OptionCheckBox(
   if (Stage1SettingsPanel.contains(context) && checkedIcon == null) {
     return Obx(() => Stage1SettingSwitchTile(
         label: translate(label),
-        leading: trailing,
+        labelSuffix: trailing,
         value: ref.value,
         onChanged: enabled && !isOptFixed ? onChanged : null));
   }

@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/common/widgets/overlay.dart' show DesktopMobileActionsBar;
+import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart' show toggleCameraMonitor;
 import 'package:flutter_hbb/desktop/widgets/stage1_session_ui.dart';
 import 'package:flutter_hbb/desktop/widgets/stage1_toolbar_style.dart';
 import 'package:flutter_hbb/generated_bridge.dart' hide Display;
@@ -17,6 +19,14 @@ final _sessionId = UuidValue('00000000-0000-0000-0000-000000000000');
 
 class _Binding extends Fake implements RustdeskImpl {
   bool show = true;
+
+  @override
+  Future<void> sessionToggleOption(
+      {required UuidValue sessionId, required String value, dynamic hint}) async {
+    expect(sessionId, _sessionId);
+    expect(value, 'show-quality-monitor');
+    show = !show;
+  }
 
   @override
   Future<bool> sessionGetToggleOption(
@@ -34,6 +44,11 @@ class _Binding extends Fake implements RustdeskImpl {
 class _FakeFFI implements FFI {
   @override
   ConnType connType = ConnType.defaultConn;
+
+  @override
+  late final QualityMonitorModel qualityMonitorModel;
+  @override
+  late final ImageModel imageModel = ImageModel(WeakReference(this));
 
   @override
   UuidValue get sessionId => _sessionId;
@@ -55,8 +70,70 @@ void main() {
     platformFFI.setBindingForTesting(binding);
     ffi = _FakeFFI();
     model = QualityMonitorModel(WeakReference(ffi));
+    ffi.qualityMonitorModel = model;
     await model.checkShowQualityMonitor(_sessionId);
   });
+
+  test('camera monitor can hide and reopen without keyboard shortcuts', () async {
+    ffi.connType = ConnType.viewCamera;
+    await toggleCameraMonitor(ffi);
+    expect(model.show, isFalse);
+    await toggleCameraMonitor(ffi);
+    expect(model.show, isTrue);
+  });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('desktop Android controls use the session surface in $brightness',
+        (tester) async {
+      final taps = <int>[];
+      for (final scale in [.85, 1.0, 2.0]) {
+        await tester.pumpWidget(MaterialApp(
+          theme: ThemeData(brightness: brightness),
+          home: Center(child: SizedBox(
+            width: 200 * scale, height: 45 * scale,
+            child: DesktopMobileActionsBar(
+              scale: scale,
+              onBackPressed: () => taps.add(0),
+              onHomePressed: () => taps.add(1),
+              onRecentPressed: () => taps.add(2),
+              onHidePressed: () => taps.add(3),
+            ),
+          )),
+        ));
+        expect(find.byType(Stage1ToolbarSurface), findsOneWidget);
+        for (final icon in [Icons.arrow_back_rounded, Icons.home_outlined,
+            Icons.more_horiz_rounded, Icons.expand_more]) {
+          await tester.tap(find.byIcon(icon));
+        }
+        await tester.pumpAndSettle();
+        expect(taps, [0, 1, 2, 3]);
+        taps.clear();
+        expect(tester.takeException(), isNull);
+      }
+    });
+
+    testWidgets('inline monitor choices preserve indices in $brightness',
+        (tester) async {
+      final selected = <int>[];
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(brightness: brightness),
+        home: Center(child: Stage1SessionToolbar(
+          axis: Axis.horizontal,
+          actions: [Stage1DisplayStrip(count: 2, current: 1,
+            allowAll: true, onSelected: selected.add)],
+          disconnect: const Icon(Icons.close),
+        )),
+      ));
+      expect(tester.widgetList<Stage1ToolbarButton>(find.byType(Stage1ToolbarButton))
+          .where((b) => b.active).single.label, '2');
+      await tester.tap(find.text('1'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('All monitors'));
+      await tester.pumpAndSettle();
+      expect(selected, [0, kAllDisplayValue]);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('floating toolbar keeps drag and fullscreen when collapsed',
       (tester) async {
@@ -95,6 +172,13 @@ void main() {
     final collapse = find.byIcon(Icons.expand_less);
     final expand = find.byIcon(Icons.expand_more);
     final viewport = tester.getRect(find.byType(Stage1FloatingToolbar));
+    final controls = find.byKey(const ValueKey('session-toolbar-controls'));
+    BorderRadius corners() => (tester.widget<Material>(controls).shape!
+            as RoundedRectangleBorder).borderRadius as BorderRadius;
+    expect(corners().topLeft, Radius.zero);
+    expect(corners().bottomLeft, const Radius.circular(12));
+    expect(tester.getRect(controls).top, tester.getRect(bar).bottom - 4);
+    expect(tester.getRect(grip).top, tester.getRect(bar).bottom);
     expect(tester.getTopLeft(bar).dy, viewport.top + 14);
     expect(tester.getCenter(grip).dy, greaterThan(tester.getBottomLeft(bar).dy));
     expect(tester.getCenter(grip).dx, lessThan(tester.getCenter(fullscreenButton).dx));
@@ -119,6 +203,7 @@ void main() {
     expect(bar, findsNothing);
     expect(grip.hitTestable(), findsOneWidget);
     expect(tester.getTopLeft(grip).dy, viewport.top + 14);
+    expect(corners(), BorderRadius.circular(12));
     expect(expand.hitTestable(), findsOneWidget);
     await tester.tap(exitFullscreen);
     await tester.pumpAndSettle();
@@ -162,6 +247,190 @@ void main() {
       ),
     ));
   }
+
+  testWidgets('touch monitor keeps anchor through rotation and drag',
+      (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(300, 560));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: Stage1SessionQualityMonitor(model: model, touch: true,
+          movable: true, onHide: () {}),
+    )));
+    final fps = find.text('- FPS');
+    final top = tester.getCenter(fps);
+    await tester.tap(fps);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(fps), top);
+    expect(tester.getCenter(find.text('Resolution')).dy, greaterThan(top.dy));
+    await tester.drag(fps, const Offset(-500, 800));
+    await tester.pumpAndSettle();
+    await tester.binding.setSurfaceSize(const Size(620, 270));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(fps).dy, greaterThan(210));
+    expect(tester.getCenter(find.text('Resolution')).dy, lessThan(210));
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final camera in [false, true]) {
+    testWidgets('movable monitor follows available height, camera=$camera',
+        (tester) async {
+      ffi.connType = camera ? ConnType.viewCamera : ConnType.defaultConn;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: Stage1SessionQualityMonitor(
+          model: model, movable: true, onHide: () {},
+        )),
+      ));
+      final fps = find.text('- FPS');
+      final details = find.text('Resolution');
+      Future<void> check(bool below) async {
+        final before = tester.getCenter(fps);
+        await tester.tap(fps);
+        await tester.pumpAndSettle();
+        expect(tester.getCenter(fps), before);
+        expect(tester.getCenter(details).dy,
+            below ? greaterThan(before.dy) : lessThan(before.dy));
+        expect(find.byIcon(below ? Icons.expand_less : Icons.expand_more),
+            findsOneWidget);
+        await tester.tap(fps);
+        await tester.pumpAndSettle();
+        expect(tester.getCenter(fps), before);
+      }
+
+      await check(false);
+      await tester.drag(fps, const Offset(1000, -1000));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(fps).dx, greaterThan(400));
+      expect(tester.getCenter(fps).dy, lessThan(40));
+      await check(true);
+      await tester.drag(fps, const Offset(-1000, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(fps).dx, lessThan(400));
+      await check(true);
+      // Still in the upper half, but a complete panel fits above.
+      await tester.drag(fps, const Offset(0, 265));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(fps).dy, lessThan(300));
+      await check(false);
+      await tester.drag(fps, const Offset(1000, 1000));
+      await tester.pumpAndSettle();
+      await check(false);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('monitor cards align and arrow hover stays local', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: Stage1SessionQualityMonitor(
+        model: model, movable: true, onHide: () {},
+      )),
+    ));
+    final arrow = find.byKey(const ValueKey('quality-monitor-toggle'));
+    final fps = find.text('- FPS');
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(arrow));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(arrow).width, 24);
+    expect(tester.widget<InkWell>(arrow).hoverColor, isNot(Colors.transparent));
+    expect(tester.widget<InkWell>(find.ancestor(
+      of: fps, matching: find.byType(InkWell)).first).hoverColor, Colors.transparent);
+    await tester.tap(arrow);
+    await tester.pumpAndSettle();
+    Rect card(Finder child) => tester.getRect(find.ancestor(
+        of: child, matching: find.byType(Material)).first);
+    for (final dx in [0.0, 170.0, 1000.0]) {
+      if (dx != 0) await tester.drag(fps, Offset(dx, 0));
+      await tester.pumpAndSettle();
+      final details = card(find.text('Resolution'));
+      expect(card(fps).left, details.left);
+      expect(card(fps).right, details.right);
+    }
+  });
+
+  testWidgets('compact desktop summary keeps close beside the arrow',
+      (tester) async {
+    model.data..delay = '2'..fps = '54';
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: Stage1SessionQualityMonitor(
+        model: model, movable: true, onHide: () {},
+      )),
+    ));
+    final arrow = tester.getRect(find.byIcon(Icons.expand_less));
+    final close = tester.getRect(find.byIcon(Icons.close));
+    expect(close.left - arrow.right, inInclusiveRange(0, 12));
+    expect(close.center.dy, arrow.center.dy);
+    expect(find.text('54 FPS'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('short movable monitor scrolls and flips while dragging',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(340, 230);
+    addTearDown(tester.view.reset);
+    ffi.ffiModel.pi.currentDisplay = kAllDisplayValue;
+    ffi.ffiModel.pi.displays.addAll(List.generate(7, (_) => Display()));
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: Stage1SessionQualityMonitor(
+        model: model, movable: true, onHide: () {},
+      )),
+    ));
+    final fps = find.text('- FPS');
+    final bottom = tester.getCenter(fps);
+    await tester.tap(fps);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(fps), bottom);
+    final pane = find.byType(SingleChildScrollView);
+    expect(tester.getRect(pane).bottom, lessThan(bottom.dy));
+    await tester.drag(fps, const Offset(0, -400));
+    await tester.pumpAndSettle();
+    final top = tester.getCenter(fps);
+    expect(tester.getRect(pane).top, greaterThan(top.dy));
+    await tester.ensureVisible(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('Close').hitTestable(), findsOneWidget);
+    expect(tester.getCenter(fps), top);
+    await tester.tap(fps);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(fps), top);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('disabling active graphs drops history and keeps the summary',
+      (tester) async {
+    ffi.ffiModel.pi.currentDisplay = 0;
+    Future<void> show(bool enabled) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Stage1SessionQualityMonitor(
+            model: model,
+            movable: true,
+            graphsEnabled: enabled,
+            onHide: () {},
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    await show(true);
+    await tester.tap(find.text('- FPS'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Graphs'));
+    await tester.pumpAndSettle();
+    model.updateQualityStatus({'fps': '{"0":45}', 'decode_us': '{"0":7300}'});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Last 1 '), findsOneWidget);
+    await show(false);
+    expect(find.text('Graphs'), findsNothing);
+    expect(find.textContaining('Last 1 '), findsNothing);
+    expect(find.text('45 FPS'), findsOneWidget);
+    await show(true);
+    await tester.tap(find.text('Graphs'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Waiting for video statistics'), findsOneWidget);
+  });
 
   testWidgets('summary preserves unknown path and actual zero measurements',
       (tester) async {
@@ -215,6 +484,30 @@ void main() {
       });
     }
   }
+
+  testWidgets('decode latency follows display and ignores network-only ticks',
+      (tester) async {
+    final pi = ffi.ffiModel.pi;
+    pi.displays.addAll([Display(), Display()]);
+    pi.currentDisplay = 0;
+    await pumpMonitor(tester);
+    await tester.tap(find.text('- FPS'));
+    await tester.pumpAndSettle();
+    expect(find.text('Decode latency'), findsOneWidget);
+    expect(model.decodeLatency, '—');
+    model.updateQualityStatus({'decode_us': '{"0":8000,"1":12480}'});
+    model.updateQualityStatus({'decode_us': '', 'delay': '4'});
+    await tester.pump();
+    expect(find.text('8.0 ms'), findsOneWidget);
+    pi.currentDisplay = 1;
+    expect(model.decodeLatency, '12.5 ms');
+    pi.currentDisplay = kAllDisplayValue;
+    expect(model.decodeLatency, '8.0 ms / 12.5 ms');
+    model.updateQualityStatus({'decode_us': '{}'});
+    await tester.pump();
+    expect(find.text('8.0 ms'), findsNothing);
+    expect(model.decodeLatency, '—');
+  });
 
   testWidgets('expanded details show actual selected display resolution',
       (tester) async {

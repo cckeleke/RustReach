@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:dash_chat_2/dash_chat_2.dart' show ChatMessage, ChatUser;
+import 'package:flutter_hbb/common/widgets/chat_page.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_connection_error.dart';
 import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/desktop/widgets/stage1_settings_panel.dart'
@@ -34,7 +37,7 @@ import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart' hide isWindows;
 import 'package:provider/provider.dart';
 import 'package:get/get.dart' show Get, Inst, RxBool;
 import 'package:visibility_detector/visibility_detector.dart';
@@ -105,6 +108,8 @@ class _CompositionClient extends Fake implements RustdeskImpl {
   Future<String> mainGetLangs({dynamic hint}) async => '[]';
   @override
   bool mainIsInstalled({dynamic hint}) => false;
+  @override
+  bool isDisableInstallation({dynamic hint}) => false;
   @override
   bool mainHasHwcodec({dynamic hint}) => true;
   @override
@@ -227,6 +232,9 @@ class _CompositionClient extends Fake implements RustdeskImpl {
   Future<void> mainLoadFavPeers({dynamic hint}) async {}
   @override
   Future<void> mainLoadLanPeers({dynamic hint}) async {}
+  @override
+  Future<String> mainGetLanPeers({dynamic hint}) async =>
+      '[{"id":"fixture-lan","hostname":"test-pc","lan_ipv4":"192.168.1.7"}]';
   int discoveryRequests = 0;
   @override
   Future<void> mainDiscover({dynamic hint}) async {
@@ -570,6 +578,61 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   for (final brightness in Brightness.values) {
+    testWidgets('desktop status dialogs preserve cancel and detail in $brightness',
+        (tester) async {
+      await _pumpComposition(tester, brightness, const Size(1000, 720), 1,
+          fullWindow: true);
+      final manager = OverlayDialogManager();
+      var cancelled = 0;
+      manager.showLoading('正在连接…', onCancel: () => cancelled++);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('正在连接…'), findsOneWidget);
+      await tester.tap(find.widgetWithText(OutlinedButton, '取消'));
+      await tester.pumpAndSettle();
+      expect(cancelled, 1);
+      expect(find.text('正在连接…'), findsNothing);
+      manager.show((_, close, context) => CustomAlertDialog(
+        content: const Stage1ConnectionErrorContent(
+          title: '连接失败', message: Text('无法连接到远程设备，请检查对方是否在线。')),
+        actions: [OutlinedButton(onPressed: () => close(), child: const Text('关闭'))],
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byType(Stage1ConnectionErrorContent), findsOneWidget);
+      await tester.tap(find.widgetWithText(OutlinedButton, '关闭'));
+      await tester.pumpAndSettle();
+      manager.showLoading('正在连接…', showCancel: false);
+      await tester.pump();
+      expect(find.widgetWithText(OutlinedButton, '取消'), findsNothing);
+      manager.dismissAll();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 1));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+    testWidgets('desktop chat distinguishes both senders in $brightness',
+        (tester) async {
+      final model = gFFI.chatModel;
+      final key = model.currentKey;
+      final original = model.messages.remove(key);
+      addTearDown(() {
+        model.messages.remove(key);
+        if (original != null) model.messages[key] = original;
+      });
+      final now = DateTime.now();
+      model.insertMessage(key, ChatMessage(user: ChatUser(id: 'fixture-user'),
+          createdAt: now, text: '能看到我的桌面吗？'));
+      model.insertMessage(key, ChatMessage(user: model.me,
+          createdAt: now, text: '可以，画面很清晰。'));
+      final theme = brightness == Brightness.light ? MyTheme.lightTheme : MyTheme.darkTheme;
+      await tester.pumpWidget(MaterialApp(theme: _fixtureTheme(theme),
+          home: Scaffold(body: ChatPage(chatModel: model, type: ChatPageType.desktopRemote))));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.text('可以，画面很清晰。')).style!.color,
+          theme.colorScheme.onPrimary);
+      expect(tester.widget<Text>(find.text('能看到我的桌面吗？')).style!.color,
+          theme.colorScheme.onSurface);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
     testWidgets('device empty states and LAN refresh in $brightness',
         (tester) async {
       await _pumpComposition(tester, brightness, const Size(900, 680), 1.5);
@@ -584,20 +647,60 @@ void main() {
       final afterEntering = client.discoveryRequests;
       await tester.tap(refresh);
       expect(client.discoveryRequests, afterEntering + 1);
+      if (isWindows) {
+        await tester.pump(const Duration(seconds: 15));
+        expect(client.discoveryRequests, afterEntering + 2);
+      }
       await platformFFI.tryHandle({
         'name': LoadEvent.lan,
         'peers': jsonEncode([
-          {'id': 'fixture-lan', 'alias': '局域网测试设备', 'platform': 'Windows'}
+          {'id': 'fixture-lan', 'hostname': 'test-pc', 'alias': '局域网测试设备', 'platform': 'Windows'}
         ]),
       });
       await tester.pumpAndSettle();
       expect(find.text('暂未发现局域网设备'), findsNothing);
       expect(find.text('局域网测试设备'), findsOneWidget);
+      if (isWindows) {
+        final card = tester.getRect(find.byType(Stage1PeerCard).first);
+        await tester.tap(find.text('连接桌面').first);
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        final options = tester.getRect(find.byKey(const ValueKey('lan-card-options')));
+        expect(card.contains(options.center), isTrue);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('局域网测试设备'));
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.tap(find.text('局域网测试设备'));
+        await tester.pumpAndSettle();
+        expect(find.text('直连  192.168.1.7'), findsOneWidget);
+        expect(find.text('使用设备 ID'), findsOneWidget);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        await platformFFI.tryHandle({
+          'name': LoadEvent.lan,
+          'peers': jsonEncode([
+            {'id': 'fixture-lan', 'hostname': 'test-pc', 'alias': '局域网测试设备',
+              'platform': 'Windows', 'lan_ipv4': '192.168.1.8'}
+          ]),
+        });
+        await tester.pumpAndSettle();
+        expect(find.text('192.168.1.8'), findsOneWidget);
+        expect(find.textContaining('无端到端加密'), findsOneWidget);
+        await tester.tap(find.text('连接桌面').first);
+        await tester.pumpAndSettle();
+        expect(find.text('直连  192.168.1.7'), findsOneWidget);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+      }
       await platformFFI.tryHandle({'name': LoadEvent.lan, 'peers': '[]'});
       model.setCurrentTab(PeerTabIndex.fav.index);
       await platformFFI.tryHandle({'name': LoadEvent.favorite, 'peers': '[]'});
       await tester.pumpAndSettle();
       expect(refresh, findsNothing);
+      final afterLeaving = client.discoveryRequests;
+      await tester.pump(const Duration(seconds: 16));
+      expect(client.discoveryRequests, afterLeaving);
       expect(find.text('还没有收藏设备'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 1));

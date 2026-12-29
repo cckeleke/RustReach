@@ -1957,6 +1957,12 @@ class RustdeskImpl {
       return Future.value();
   }
 
+  Future<String?> sessionGetCommon(
+      {required UuidValue sessionId,
+      required String key,
+      required String param,
+      dynamic hint}) async => null;
+
   String? sessionGetCommonSync(
       {required UuidValue sessionId,
       required String key,

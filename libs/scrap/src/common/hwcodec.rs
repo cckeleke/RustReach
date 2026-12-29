@@ -147,13 +147,7 @@ impl EncoderApi for HwRamEncoder {
         } else {
             Pixfmt::I420
         };
-        let stride = self
-            .encoder
-            .linesize
-            .clone()
-            .drain(..)
-            .map(|i| i as usize)
-            .collect();
+        let stride = self.encoder.linesize.iter().map(|&i| i as usize).collect();
         crate::EncodeYuvFormat {
             pixfmt,
             w: self.encoder.ctx.width as _,
@@ -313,6 +307,11 @@ pub struct HwRamDecoder {
 }
 
 impl HwRamDecoder {
+    #[cfg(windows)]
+    pub fn hardware_active(&self) -> bool {
+        self.info.hwdevice != hwcodec::ffmpeg::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE
+    }
+
     pub fn try_get(format: CodecFormat) -> Option<CodecInfo> {
         let mut info = None;
         let soft = CodecInfo::soft();
@@ -354,19 +353,42 @@ impl HwRamDecoder {
         let Some(info) = info else {
             bail!("unsupported format: {:?}", format);
         };
-        let ctx = DecodeContext {
-            name: info.name.clone(),
-            device_type: info.hwdevice.clone(),
-            thread_count: codec_thread_num(16) as _,
+        Self::open_with_fallback(format, info)
+    }
+
+    fn open_with_fallback(format: CodecFormat, info: CodecInfo) -> ResultType<Self> {
+        let open = |info: &CodecInfo| {
+            Decoder::new(DecodeContext {
+                name: info.name.clone(),
+                device_type: info.hwdevice.clone(),
+                thread_count: codec_thread_num(16) as _,
+            })
         };
-        match Decoder::new(ctx) {
-            Ok(decoder) => Ok(HwRamDecoder { decoder, info }),
-            Err(_) => {
-                HwCodecConfig::clear(false, false);
-                Err(anyhow!(format!("Failed to create decoder")))
+        if let Ok(decoder) = open(&info) {
+            return Ok(Self { decoder, info });
+        }
+        #[cfg(windows)]
+        if info.hwdevice != hwcodec::ffmpeg::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE {
+            let soft = CodecInfo::soft();
+            let fallback = match format {
+                CodecFormat::H264 => soft.h264,
+                CodecFormat::H265 => soft.h265,
+                _ => None,
+            };
+            if let Some(fallback) = fallback {
+                if let Ok(decoder) = open(&fallback) {
+                    log::debug!("hardware decoder unavailable, using software {format:?}");
+                    return Ok(Self {
+                        decoder,
+                        info: fallback,
+                    });
+                }
             }
         }
+        HwCodecConfig::clear(false, false);
+        bail!("Failed to create decoder for {format:?}")
     }
+
     pub fn decode<'a>(&'a mut self, data: &[u8]) -> ResultType<Vec<HwRamDecoderImage<'a>>> {
         match self.decoder.decode(data) {
             Ok(v) => Ok(v.iter().map(|f| HwRamDecoderImage { frame: f }).collect()),
@@ -392,8 +414,9 @@ impl HwRamDecoderImage<'_> {
         rgb.raw.resize(rgb.h * bytes_per_row, 0);
         match frame.pixfmt {
             AVPixelFormat::AV_PIX_FMT_NV12 => {
-                // I420ToARGB is much faster than NV12ToARGB in tests on Windows
-                if cfg!(windows) {
+                // Flutter on Windows consumes ABGR. Convert NV12 directly and
+                // keep the existing two-pass path for legacy ARGB clients.
+                if cfg!(windows) && matches!(rgb.fmt(), ImageFormat::ARGB) {
                     let Ok((linesize_i420, offset_i420, len_i420)) = ffmpeg_linesize_offset_length(
                         AVPixelFormat::AV_PIX_FMT_YUV420P,
                         width as _,
@@ -650,6 +673,19 @@ impl HwCodecConfig {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn already_set() -> bool {
         CONFIG_SET_BY_IPC.lock().unwrap().clone()
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    pub(crate) fn reject_vram_decoder(failed: &hwcodec::vram::DecodeContext) {
+        // A failure on one adapter must not disable the other displays or codec.
+        if let Some(c) = CONFIG.lock().unwrap().as_mut() {
+            c.vram_decode.retain(|entry| entry != failed);
+        }
+    }
+
+    #[cfg(all(not(windows), feature = "vram"))]
+    pub(crate) fn reject_vram_decoder(_: &hwcodec::vram::DecodeContext) {
+        Self::clear(true, false);
     }
 
     pub fn clear(vram: bool, encode: bool) {

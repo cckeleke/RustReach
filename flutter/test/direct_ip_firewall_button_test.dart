@@ -5,7 +5,9 @@ import 'package:flutter_hbb/desktop/widgets/direct_ip_firewall_button.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Widget view(String saved, Future<int> Function(int) authorize,
-        {bool enabled = true, bool dark = false}) =>
+        {bool enabled = true,
+        bool dark = false,
+        Future<String> Function(int)? check}) =>
     MaterialApp(
       theme: dark ? ThemeData.dark() : ThemeData.light(),
       home: Scaffold(
@@ -16,20 +18,55 @@ Widget view(String saved, Future<int> Function(int) authorize,
             enabled: enabled,
             chinese: true,
             authorize: authorize,
+            check: check ?? (_) async => 'unknown',
           ),
         ),
       ),
     );
 
 void main() {
+  testWidgets(
+      'diagnostics are read only and distinguish stopped and active listeners',
+      (tester) async {
+    final checked = <int>[];
+    final authorized = <int>[];
+    await tester.pumpWidget(view('32118', (port) async {
+      authorized.add(port);
+      return 0;
+    }, check: (port) async {
+      checked.add(port);
+      return checked.length == 1 ? 'stopped' : 'listening';
+    }));
+    expect(checked, isEmpty);
+    await tester.tap(find.text('检查局域网连接'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('没有监听 TCP 32118'), findsOneWidget);
+    await tester.tap(find.text('检查局域网连接'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('本机正在接收 TCP 32118'), findsOneWidget);
+    expect(checked, [32118, 32118]);
+    expect(authorized, isEmpty);
+  });
+
+  testWidgets('invalid saved port never grants the default port',
+      (tester) async {
+    await tester.pumpWidget(view('70000', (_) async => fail('unexpected UAC')));
+    await tester.tap(find.text('一键授权局域网访问'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('有效端口'), findsOneWidget);
+  });
+
   testWidgets('shows optional firewall help in a narrow dark settings section',
       (tester) async {
     await tester.pumpWidget(view('', (_) async {
       fail('A locked setting must not request authorization.');
     }, enabled: false, dark: true));
     expect(find.textContaining('仅在 Windows 防火墙阻止 IP 直连时需要'), findsOneWidget);
-    expect(tester.widget<OutlinedButton>(find.byType(OutlinedButton)).onPressed,
-        isNull);
+    expect(
+        tester
+            .widgetList<OutlinedButton>(find.byType(OutlinedButton))
+            .every((button) => button.onPressed == null),
+        isTrue);
     expect(tester.takeException(), isNull);
   });
 
@@ -45,8 +82,11 @@ void main() {
     await tester.tap(find.text('一键授权局域网访问'));
     await tester.pump();
     expect(ports, [21118]);
-    expect(tester.widget<OutlinedButton>(find.byType(OutlinedButton)).onPressed,
-        isNull);
+    expect(
+        tester
+            .widgetList<OutlinedButton>(find.byType(OutlinedButton))
+            .every((button) => button.onPressed == null),
+        isTrue);
     request.complete(0);
     await tester.pumpAndSettle();
     expect(find.text('已保存 TCP 21118 的防火墙规则，尚未测试连接。'), findsOneWidget);

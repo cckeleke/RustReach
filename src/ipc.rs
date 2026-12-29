@@ -374,6 +374,8 @@ pub enum Data {
         block_input: bool,
         privacy_mode: bool,
         from_switch: bool,
+        #[serde(default)]
+        awaiting_device_approval: bool,
     },
     ChatMessage {
         text: String,
@@ -402,6 +404,12 @@ pub enum Data {
     Test,
     SyncConfig(Option<Box<(Config, Config2)>>),
     #[cfg(target_os = "windows")]
+    ExplorerQuery(u32, i32, i32, bool),
+    #[cfg(windows)]
+    ExplorerNative(u32, i32, i32, String, Vec<String>),
+    #[cfg(windows)]
+    ExplorerReply(u32, bool, Vec<String>),
+    #[cfg(windows)]
     ClipboardFile(ClipboardFile),
     ClipboardFileEnabled(bool),
     #[cfg(target_os = "windows")]
@@ -424,6 +432,8 @@ pub enum Data {
     #[cfg(feature = "flutter")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     SwitchSidesRequest(String),
+    #[cfg(all(windows, feature = "flutter"))]
+    LanReturnResult(String, String, bool),
     #[cfg(feature = "flutter")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     SwitchSidesUuid(String, String, SwitchSidesUuidAction, Option<bool>),
@@ -1216,6 +1226,10 @@ async fn handle(data: Data, stream: &mut Connection) {
                     ))
                     .await
             );
+        }
+        #[cfg(all(windows, feature = "flutter"))]
+        Data::LanReturnResult(key, id, success) => {
+            crate::lan::finish_lan_switch(&key, &id, success);
         }
         Data::TestRendezvousServer => {
             crate::test_rendezvous_server();

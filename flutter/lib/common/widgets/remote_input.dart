@@ -601,7 +601,10 @@ class RawPointerMouseRegion extends StatelessWidget {
   final PointerDownEventListener? onPointerDown;
   final PointerUpEventListener? onPointerUp;
 
+  final bool Function(PointerEvent)? consumePointer;
+
   RawPointerMouseRegion({
+    this.consumePointer,
     this.onEnter,
     this.onExit,
     this.cursor,
@@ -616,14 +619,19 @@ class RawPointerMouseRegion extends StatelessWidget {
     return Listener(
       onPointerHover: inputModel.onPointHoverImage,
       onPointerDown: (evt) {
+        if (consumePointer?.call(evt) == true) return;
         onPointerDown?.call(evt);
         inputModel.onPointDownImage(evt);
       },
       onPointerUp: (evt) {
+        if (consumePointer?.call(evt) == true) return;
         onPointerUp?.call(evt);
         inputModel.onPointUpImage(evt);
       },
-      onPointerMove: inputModel.onPointMoveImage,
+      onPointerCancel: (evt) => consumePointer?.call(evt),
+      onPointerMove: (evt) {
+        if (consumePointer?.call(evt) != true) inputModel.onPointMoveImage(evt);
+      },
       onPointerSignal: inputModel.onPointerSignalImage,
       onPointerPanZoomStart: inputModel.onPointerPanZoomStart,
       onPointerPanZoomUpdate: inputModel.onPointerPanZoomUpdate,

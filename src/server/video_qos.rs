@@ -57,6 +57,7 @@ const MIN_AUTO_FPS: u32 = 5;
 // Bitrate ratio constants for different quality levels
 const BR_MAX: f32 = 40.0; // 2000 * 2 / 100
 const BR_MIN: f32 = 0.2;
+const BR_MIN_CUSTOM: f32 = 0.1; // 5% on the custom slider, 50% is the base rate.
 const BR_MIN_HIGH_RESOLUTION: f32 = 0.1; // For high resolution, BR_MIN is still too high, so we set a lower limit
 const MAX_BR_MULTIPLE: f32 = 1.0;
 
@@ -81,7 +82,7 @@ struct UserDelay {
     fps_before_congestion: Option<u32>, // level to return to once replies are good again
     samples_since_restore: Option<u8>,  // set by a restore, cleared once it proved stable
     stall_reference_fps: Option<u32>,   // fps when the outstanding probe passed two seconds
-    startup_good_samples: u8,           // u8::MAX permanently ends startup acceleration
+    startup_good_samples: u8,           // u8::MAX ends probing for the current cap
 }
 
 impl UserDelay {
@@ -229,7 +230,15 @@ impl UserDelay {
             return None;
         }
         let excess = self.avg_delay();
-        let confirmed = self.consecutive_bad_samples >= 3;
+        // Two slow replies can also be a path change. Only take the strong
+        // step early when the excess is already severe and still climbing.
+        let rising = self
+            .delay_history
+            .back()
+            .zip(self.delay_history.front())
+            .is_some_and(|(last, first)| last.saturating_sub(*first) >= DELAY_THRESHOLD_150MS);
+        let confirmed = self.consecutive_bad_samples >= 3
+            || (self.consecutive_bad_samples >= 2 && excess >= 500 && rising);
         Some(if excess < 200 {
             0.95
         } else if excess < 300 {
@@ -260,8 +269,14 @@ impl UserDelay {
 // User session data structure
 #[derive(Default, Debug, Clone)]
 struct UserData {
+    #[cfg(all(windows, feature = "vram"))]
+    lan_viewer: bool,
     auto_adjust_fps: Option<u32>, // reserve for compatibility
     custom_fps: Option<u32>,
+    #[cfg(windows)]
+    stream_edge: u32,
+    #[cfg(windows)]
+    minimized_since: Option<Instant>,
     quality: Option<(i64, Quality)>, // (time, quality)
     delay: UserDelay,
     record: bool,
@@ -355,6 +370,31 @@ impl VideoQoS {
         }
     }
 
+    #[cfg(windows)]
+    pub fn user_minimized(&mut self, id: i32, hidden: bool) {
+        let now = self.now();
+        if let Some(user) = self.users.get_mut(&id) {
+            if hidden {
+                user.minimized_since.get_or_insert(now);
+            } else {
+                user.minimized_since = None;
+            }
+        }
+    }
+
+    // Encoder-only ceilings. The custom slider's 50% is ratio 1.0.
+    #[cfg(windows)]
+    pub(super) fn background_limits(&self) -> Option<(Duration, f32)> {
+        if self.users.len() != 1 || self.displays.len() != 1 || self.record() {
+            return None;
+        }
+        match self.since(self.users.values().next()?.minimized_since?).as_secs() {
+            0..=1 => None,
+            2..=29 => Some((Duration::from_secs_f32(1.0 / 3.0), 0.2)),
+            _ => Some((Duration::from_secs(1), BR_MIN_CUSTOM)),
+        }
+    }
+
     // Store bitrate for later use
     pub fn store_bitrate(&mut self, bitrate: u32) {
         self.bitrate_store = bitrate;
@@ -367,7 +407,7 @@ impl VideoQoS {
 
     // Get current bitrate ratio with bounds checking
     pub fn ratio(&mut self) -> f32 {
-        if self.ratio < BR_MIN_HIGH_RESOLUTION || self.ratio > BR_MAX {
+        if !(BR_MIN_CUSTOM..=BR_MAX).contains(&self.ratio) {
             self.ratio = BR_BALANCED;
         }
         self.ratio
@@ -382,6 +422,72 @@ impl VideoQoS {
         if let Some(display) = self.displays.get_mut(video_service_name) {
             display.support_changing_quality = support;
         }
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    pub(super) fn encoder_start_fps(&self) -> u32 {
+        // Bound the driver's initial rate-control budget while QoS ramps up.
+        if self.single_desktop_viewer() && self.background_limits().is_none() {
+            self.highest_fps().clamp(30, 60)
+        } else {
+            30
+        }
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    pub(super) fn single_desktop_viewer(&self) -> bool {
+        self.users.len() == 1 && self.displays.len() == 1 && !self.record()
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    pub(super) fn motion_allowed(&self) -> bool {
+        self.single_desktop_viewer()
+            && self.in_vbr_state() && matches!(self.latest_quality(), Quality::Balanced)
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    pub(super) fn mark_lan_viewer(&mut self, id: i32) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.lan_viewer = true;
+        }
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    pub(super) fn stream_ratio(&self, target: f32, busy: bool, current: f32, boost: f32) -> f32 {
+        let eligible = boost > 1.0 && target == BR_BALANCED && self.single_desktop_viewer()
+            && self.users.values().all(|u| u.lan_viewer);
+        let previous = if eligible && current == boost { 1.0 } else { current };
+        let normal = self.desktop_ratio(target, busy, previous);
+        if eligible && normal == 1.0 {
+            return boost;
+        }
+        normal
+    }
+
+    // Leave the network controller's ratio untouched. Withdraw the extra
+    // headroom as soon as a probe stalls or the controller reduces quality.
+    #[cfg(all(windows, feature = "vram"))]
+    pub(super) fn desktop_ratio(&self, target: f32, busy: bool, current: f32) -> f32 {
+        if !self.motion_allowed() {
+            return target;
+        }
+        // A slow encoder alone is not congestion. Keep the healthy-link
+        // boost during motion; the network controller still has final say.
+        if target == BR_BALANCED && self.users.values().all(|user| {
+            let d = &user.delay;
+            d.good_samples >= 3 && d.stall_ticks == 0
+                && d.delay_history.len() == HISTORY_DELAY_LEN
+                // Enter below 21 ms. Hold through small boundary jitter
+                // or one mild spike paired with a low sample.
+                && (d.delay_history.iter().all(|&ms| ms <= 20)
+                    || (current == 1.0 && d.delay_history.iter().all(|&ms| ms <= 25))
+                    || (current == 1.0
+                        && d.delay_history.iter().all(|&ms| ms <= 40)
+                        && d.delay_history.iter().any(|&ms| ms <= 20)))
+        }) {
+            return 1.0;
+        }
+        if busy { target.min(BR_SPEED) } else { target }
     }
 
     // Check if variable bitrate encoding is supported and enabled
@@ -414,12 +520,46 @@ impl VideoQoS {
         self.adjust_fps();
     }
 
+    #[cfg(windows)]
+    pub fn user_stream_edge(&mut self, id: i32, edge: u32) {
+        if let Some(user) = self.users.get_mut(&id) {
+            match edge {
+                1 => user.stream_edge = 0,
+                540 | 720 | 1080 | 1440 => user.stream_edge = edge,
+                _ => {}
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn stream_edge(&self) -> u32 {
+        // The encoder is shared. Never downscale another viewer's stream.
+        if self.users.len() == 1 {
+            self.users.values().next().unwrap().stream_edge
+        } else {
+            0
+        }
+    }
+
     pub fn user_custom_fps(&mut self, id: i32, fps: u32) {
         if fps < MIN_FPS || fps > MAX_FPS {
             return;
         }
+        let single = self.users.len() == 1;
         if let Some(user) = self.users.get_mut(&id) {
+            let old_cap = user.fps_cap();
             user.custom_fps = Some(fps);
+            // Reuse startup probes only after actually reaching the old limit.
+            // The client also sends this option when decoder capacity changes.
+            if single && !user.record && old_cap >= FPS && user.fps_cap() > old_cap
+                && user.delay.fps == Some(old_cap) && user.delay.good_samples >= 3
+                && user.delay.stall_ticks == 0 && user.delay.avg_delay() < 50
+            {
+                user.delay.startup_good_samples = 0;
+            }
+            // Lower the live cap before the next probe. Raising it still needs
+            // fresh network feedback and respects the other viewers.
+            self.fps = self.fps.min(fps);
         }
     }
 
@@ -442,7 +582,7 @@ impl VideoQoS {
                 Quality::Best
             } else {
                 let b = ((q >> 8 & 0xFFF) * 2) as f32 / 100.0;
-                Quality::Custom(b.clamp(BR_MIN, BR_MAX))
+                Quality::Custom(b.clamp(BR_MIN_CUSTOM, BR_MAX))
             }
         };
 
@@ -571,6 +711,12 @@ impl VideoQoS {
             adjust_ratio = user.delay.fps.is_none();
             user.delay.fps = Some(fps);
             let base = user.delay.rtt_calculator.get_rtt().unwrap_or_default();
+            #[cfg(windows)]
+            if crate::video_timing::testing() {
+                crate::video_timing::metric(format_args!(
+                    "sender_qos cap={user_cap} viewer_target={fps} delay_ms={delay} base_ms={base} braked={braked}"
+                ));
+            }
             log::trace!(
                 "qos_trace t={} id={id} delay={delay} base={base} excess={} avg={avg_delay} bad={} good={} braked={braked} fps={fps} ratio={:.3} reduce_bitrate={reduce_bitrate}",
                 hbb_common::get_time(),
@@ -712,7 +858,9 @@ impl VideoQoS {
                 }
                 min.max(BR_MIN_HIGH_RESOLUTION)
             }
-            Quality::Low | Quality::Custom(_) => BR_MIN_HIGH_RESOLUTION,
+            Quality::Low => BR_MIN_HIGH_RESOLUTION,
+            // The adaptive floor must never exceed the requested ceiling.
+            Quality::Custom(target) => BR_MIN_HIGH_RESOLUTION.min(target),
         }
     }
 
@@ -767,13 +915,16 @@ impl VideoQoS {
 
         let mut v = current_ratio;
 
-        // Three bad replies in a row confirm congestion; with a bitrate-targeted
-        // encoder the bitrate is then the only thing that drains the queue, so it
-        // comes down hard.  Increases need every viewer below the threshold.
+        // Confirmed congestion needs a bitrate cut to drain a bitrate-targeted
+        // stream. Increases still need every viewer below the threshold.
         if let Some(factor) = reduction {
             v = current_ratio * factor;
         } else if max_delay < 50 {
-            if dynamic_screen {
+            // After congestion, a quiet desktop should also regain detail. Keep
+            // the usual rate limit and require fresh healthy replies from everyone.
+            if dynamic_screen || self.users.values().all(|u| {
+                u.delay.good_samples >= 3 && u.delay.stall_ticks == 0
+            }) {
                 v = current_ratio * 1.15;
             }
         } else if max_delay < 100 {
@@ -788,7 +939,7 @@ impl VideoQoS {
         if let Some(ratio_add_150kbps) = ratio_add_150kbps {
             if v > ratio_add_150kbps
                 && ratio_add_150kbps > current_ratio
-                && current_ratio >= BR_SPEED
+                && (current_ratio >= BR_SPEED || !dynamic_screen)
             {
                 v = ratio_add_150kbps;
             }
@@ -886,6 +1037,61 @@ impl RttCalculator {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn minimized_thresholds_restore_and_reentry() {
+        let mut qos = stable_qos();
+        qos.new_display("screen".into());
+        qos.user_custom_fps(1, 24);
+        qos.user_image_quality(1, 40 << 8);
+        let before = (qos.fps(), qos.ratio());
+        assert_eq!(qos.background_limits(), None);
+        qos.user_minimized(1, true);
+        qos.advance_ms(1999);
+        assert_eq!(qos.background_limits(), None);
+        qos.user_minimized(1, true);
+        qos.advance_ms(1);
+        let light = Some((Duration::from_secs_f32(1.0 / 3.0), 0.2));
+        assert_eq!(qos.background_limits(), light);
+        qos.advance_ms(27999);
+        assert_eq!(qos.background_limits(), light);
+        qos.advance_ms(1);
+        assert_eq!(qos.background_limits(), Some((Duration::from_secs(1), 0.1)));
+        qos.user_minimized(1, false);
+        assert_eq!(qos.background_limits(), None);
+        assert_eq!((qos.fps(), qos.ratio()), before);
+        qos.user_minimized(1, true);
+        qos.advance_ms(100);
+        qos.user_minimized(1, false);
+        qos.advance_ms(30000);
+        assert_eq!(qos.background_limits(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn minimized_excludes_shared_sessions_and_recording() {
+        let mut qos = stable_qos();
+        qos.new_display("screen".into());
+        qos.user_minimized(2, true);
+        qos.advance_ms(31000);
+        assert_eq!(qos.background_limits(), None);
+        qos.user_minimized(1, true);
+        qos.advance_ms(2000);
+        assert!(qos.background_limits().is_some());
+        qos.user_record(1, true);
+        assert_eq!(qos.background_limits(), None);
+        qos.user_record(1, false);
+        qos.users.insert(2, UserData::default());
+        assert_eq!(qos.background_limits(), None);
+        qos.on_connection_close(2);
+        qos.new_display("second".into());
+        assert_eq!(qos.background_limits(), None);
+        qos.remove_display("second");
+        assert!(qos.background_limits().is_some());
+        qos.on_connection_close(1);
+        assert_eq!(qos.background_limits(), None);
+    }
+
     fn stable_qos() -> VideoQoS {
         let mut qos = VideoQoS::default();
         qos.advance_ms(2000);
@@ -895,6 +1101,130 @@ mod tests {
         }
         assert_eq!(qos.fps(), FPS);
         qos
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    #[test]
+    fn motion_respects_user_choices_and_shared_streams() {
+        let mut qos = stable_qos();
+        qos.new_display("screen".into());
+        qos.set_support_changing_quality("screen", true);
+        assert!(qos.motion_allowed());
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        assert!(!qos.motion_allowed());
+        qos.user_image_quality(1, 45 << 8);
+        assert!(!qos.motion_allowed());
+        qos.user_image_quality(1, ImageQuality::Balanced.value());
+        qos.user_record(1, true);
+        assert!(!qos.motion_allowed());
+        qos.user_record(1, false);
+        assert!(qos.motion_allowed());
+        qos.users.insert(2, UserData::default());
+        assert!(!qos.motion_allowed());
+        qos.users.remove(&2);
+        qos.abr_config = false;
+        assert!(!qos.motion_allowed());
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    #[test]
+    fn startup_choice_excludes_shared_or_recorded_desktops() {
+        let mut qos = stable_qos();
+        assert!(!qos.single_desktop_viewer());
+        qos.new_display("first".into());
+        assert!(qos.single_desktop_viewer());
+        qos.new_display("second".into());
+        assert!(!qos.single_desktop_viewer());
+        qos.remove_display("second");
+        qos.user_record(1, true);
+        assert!(!qos.single_desktop_viewer());
+        qos.user_record(1, false);
+        qos.users.insert(2, UserData::default());
+        assert!(!qos.single_desktop_viewer());
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    #[test]
+    fn lan_boost_requires_stable_direct_balanced_video() {
+        let mut q = stable_qos();
+        q.new_display("screen".into());
+        q.set_support_changing_quality("screen", true);
+        let ratio = |q: &VideoQoS, current| q.stream_ratio(BR_BALANCED, false, current, 1.81);
+        assert_eq!(ratio(&q, 1.0), 1.0);
+        q.mark_lan_viewer(1);
+        assert_eq!(ratio(&q, 1.0), 1.81);
+        assert_eq!(q.stream_ratio(0.4, true, 1.81, 1.81), 0.4);
+        assert_eq!(q.stream_ratio(BR_BALANCED, true, 1.81, 1.0), 1.0);
+        q.user_network_delay(1, 26);
+        assert_eq!(ratio(&q, 1.81), 1.81);
+        assert_eq!(ratio(&q, BR_BEST), BR_BALANCED);
+        q.user_network_delay(1, 42);
+        assert_eq!(ratio(&q, 1.81), BR_BALANCED);
+        for _ in 0..4 { q.user_network_delay(1, 10); }
+        q.users.get_mut(&1).unwrap().delay.stall_ticks = 1;
+        assert_eq!(ratio(&q, 1.81), BR_BALANCED);
+        q.users.get_mut(&1).unwrap().delay.stall_ticks = 0;
+        q.users.get_mut(&1).unwrap().record = true;
+        assert_eq!(ratio(&q, 1.81), BR_BALANCED);
+        q.users.get_mut(&1).unwrap().record = false;
+        q.users.insert(2, UserData::default());
+        assert_eq!(ratio(&q, 1.81), BR_BALANCED);
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    #[test]
+    fn clear_desktop_only_on_healthy_balanced_stream() {
+        let mut qos = stable_qos();
+        qos.new_display("screen".into());
+        qos.set_support_changing_quality("screen", true);
+        assert_eq!(qos.desktop_ratio(BR_BALANCED, false, 1.0), 1.0);
+        assert_eq!(qos.desktop_ratio(BR_BALANCED, true, 1.0), 1.0);
+        assert_eq!(qos.desktop_ratio(0.4, true, 1.0), 0.4);
+        assert_eq!(qos.desktop_ratio(0.4, false, 1.0), 0.4);
+        qos.users.get_mut(&1).unwrap().delay.stall_ticks = 1;
+        assert_eq!(qos.desktop_ratio(BR_BALANCED, true, 1.0), BR_SPEED);
+        assert_eq!(qos.desktop_ratio(BR_BALANCED, false, 1.0), BR_BALANCED);
+        qos.user_network_delay(1, 80);
+        assert_eq!(qos.desktop_ratio(BR_BALANCED, false, 1.0), BR_BALANCED);
+        for _ in 0..4 { qos.user_network_delay(1, 10); }
+        assert_eq!(qos.desktop_ratio(BR_BALANCED, false, 1.0), 1.0);
+        qos.user_image_quality(1, 1 << 8);
+        assert_eq!(qos.desktop_ratio(BR_BALANCED, false, 1.0), BR_BALANCED);
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    #[test]
+    fn balanced_stream_holds_small_jitter_near_twenty_ms() {
+        let mut qos = stable_qos();
+        qos.new_display("screen".into());
+        qos.set_support_changing_quality("screen", true);
+        let mut current = BR_BALANCED;
+        for ms in [16, 16, 21, 22, 17, 20, 22, 22] {
+            qos.user_network_delay(1, ms);
+            current = qos.desktop_ratio(BR_BALANCED, false, current);
+        }
+        assert_eq!(current, 1.0);
+        qos.user_network_delay(1, 35);
+        assert_eq!(qos.desktop_ratio(BR_BALANCED, false, current), BR_BALANCED);
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    #[test]
+    fn balanced_bitrate_holds_one_mild_spike_only_after_boost() {
+        let mut qos = stable_qos();
+        qos.new_display("screen".into());
+        qos.set_support_changing_quality("screen", true);
+        let mut current = BR_BALANCED;
+        for (ms, expected) in [
+            (25, BR_BALANCED), (10, BR_BALANCED), (10, 1.0),
+            (22, 1.0), (10, 1.0), (40, 1.0), (21, BR_BALANCED),
+            (10, BR_BALANCED), (20, 1.0), (41, BR_BALANCED),
+            (10, BR_BALANCED), (10, 1.0), (180, BR_BALANCED),
+        ] {
+            qos.user_network_delay(1, ms);
+            current = qos.desktop_ratio(BR_BALANCED, false, current);
+            assert_eq!(current, expected, "delay={ms}");
+        }
     }
 
     #[test]

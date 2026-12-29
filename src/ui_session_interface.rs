@@ -58,6 +58,32 @@ mod mobile_wheel;
 
 const CHANGE_RESOLUTION_VALID_TIMEOUT_SECS: u64 = 15;
 
+#[cfg(any(test, all(feature = "flutter", any(windows, target_os = "android"))))]
+fn saved_stream_edge(saved: &str, additions: &str, displays: usize) -> Option<usize> {
+    let edge = saved.parse::<usize>().ok()?;
+    if !matches!(edge, 540 | 720 | 1080 | 1440) || displays == 0
+        || (cfg!(target_os = "android") && displays != 1) {
+        return None;
+    }
+    let caps = serde_json::from_str::<serde_json::Value>(additions).ok()?;
+    caps.get("stream_short_edge")?.as_bool()?.then_some(edge)
+}
+
+#[test]
+fn stream_edge_restore_requires_supported_desktop() {
+    let caps = r#"{"stream_short_edge":true}"#;
+    for edge in [540, 720, 1080, 1440] {
+        assert_eq!(saved_stream_edge(&edge.to_string(), caps, 1), Some(edge));
+    }
+    for saved in ["", "0", "1", "999", "1080p"] {
+        assert_eq!(saved_stream_edge(saved, caps, 1), None);
+    }
+    for unsupported in ["", "{}", r#"{"stream_short_edge":false}"#, r#"{"stream_short_edge":"true"}"#] {
+        assert_eq!(saved_stream_edge("1080", unsupported, 1), None);
+    }
+    assert_eq!(saved_stream_edge("1080", caps, 0), None);
+}
+
 #[derive(Clone, Default)]
 pub struct Session<T: InvokeUiSession> {
     pub password: String,
@@ -218,6 +244,29 @@ impl<T: InvokeUiSession> Session<T> {
             .unwrap()
             .conn_type
             .eq(&ConnType::FILE_TRANSFER)
+    }
+
+    #[cfg(any(windows, target_os = "android"))]
+    pub(crate) fn apply_stream_edge(&self, edge: usize, remember: bool) {
+        if !self.is_default() || !matches!(edge, 0 | 540 | 720 | 1080 | 1440) {
+            return;
+        }
+        #[cfg(windows)]
+        if edge != 0 && !use_texture_render() {
+            return;
+        }
+        if remember {
+            self.set_option("stream-short-edge".into(), edge.to_string());
+        }
+        self.update_stream_edge(edge);
+        let mut misc = Misc::new();
+        misc.set_option(OptionMessage {
+            stream_short_edge: edge.max(1) as u32,
+            ..Default::default()
+        });
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        self.send(Data::Message(msg));
     }
 
     pub fn is_default(&self) -> bool {
@@ -497,6 +546,7 @@ impl<T: InvokeUiSession> Session<T> {
         if let Some(msg) = msg {
             self.send(Data::Message(msg));
         }
+        #[cfg(not(feature = "flutter"))]
         if value != "custom" {
             let custom_fps = *self.lc.read().unwrap().custom_fps.lock().unwrap();
             if custom_fps.unwrap_or(30) != 30 {
@@ -779,6 +829,58 @@ impl<T: InvokeUiSession> Session<T> {
         let mut msg_out = Message::new();
         msg_out.set_key_event(msg);
         self.send(Data::Message(msg_out));
+    }
+
+    #[cfg(all(windows, feature = "flutter"))]
+    pub(crate) fn explorer_round(&self) -> Option<String> {
+        if !self.lc.read().unwrap().supports_explorer_drop()
+            || !(self.is_file_transfer() || (self.is_default() && self.is_file_clipboard_required()))
+        {
+            return None;
+        }
+        let state = self.connection_round_state.lock().unwrap();
+        state.is_connected().then(|| state.round.to_string())
+    }
+
+    #[cfg(all(windows, feature = "flutter"))]
+    pub(crate) fn explorer_query(&self, param: &str) -> Option<String> {
+        if !self.is_default() || !self.is_file_clipboard_required()
+            || !self.lc.read().unwrap().supports_explorer_drop()
+        {
+            return None;
+        }
+        if param == "local" {
+            return serde_json::to_string(&crate::platform::explorer_drop::paths(0, 0, false, true)).ok();
+        }
+        let (x, y, selection, finish_ticket, paths) = if let Some(json) = param.strip_prefix("finish:") {
+            let (ticket, names): (String, Vec<String>) = serde_json::from_str(json).ok()?;
+            (0, 0, false, ticket, names)
+        } else {
+            let (x, y, selection): (i32, i32, bool) = serde_json::from_str(param).ok()?;
+            (x, y, selection, String::new(), Vec::new())
+        };
+        let request_id = (Uuid::new_v4().as_u128() as u32).max(1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.lc.write().unwrap().explorer_query = Some((request_id, selection, tx));
+        let mut misc = Misc::new();
+        misc.set_explorer_drop(ExplorerDrop {
+            request_id, x, y, selection, native_target: !selection,
+            finish_ticket, paths, ..Default::default()
+        });
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        self.send(Data::Message(msg));
+        let result = rx.recv_timeout(std::time::Duration::from_secs(3));
+        {
+            let mut lc = self.lc.write().unwrap();
+            if matches!(&lc.explorer_query, Some((id, _, _)) if *id == request_id) {
+                lc.explorer_query = None;
+            }
+        }
+        if !self.is_file_clipboard_required() {
+            return None;
+        }
+        serde_json::to_string(&result.ok()?).ok()
     }
 
     pub fn send_chat(&self, text: String) {
@@ -1511,6 +1613,19 @@ impl<T: InvokeUiSession> Session<T> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[tokio::main(flavor = "current_thread")]
     pub async fn switch_sides(&self) {
+        #[cfg(windows)]
+        if crate::lan::lan_switch_ip(&self.get_id()).is_some() {
+            // A LAN request is never registered as a passwordless switch grant.
+            let mut misc = Misc::new();
+            misc.set_switch_sides_request(SwitchSidesRequest {
+                uuid: Bytes::copy_from_slice(Uuid::new_v4().as_bytes()),
+                ..Default::default()
+            });
+            let mut msg = Message::new();
+            msg.set_misc(misc);
+            self.send(Data::Message(msg));
+            return;
+        }
         match crate::ipc::connect(1000, "").await {
             Ok(mut conn) => {
                 if conn
@@ -1707,6 +1822,10 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn set_cursor_position(&self, cp: CursorPosition);
     fn set_display(&self, x: i32, y: i32, w: i32, h: i32, cursor_embedded: bool, scale: f64);
     fn switch_display(&self, display: &SwitchDisplay);
+    #[cfg(any(windows, target_os = "android"))]
+    fn update_stream_edge(&self, _edge: usize) {}
+    #[cfg(windows)]
+    fn sync_viewer_on_login(&self, _session: &Session<Self>) {}
     fn set_peer_info(&self, peer_info: &PeerInfo); // flutter
     fn set_displays(&self, displays: &Vec<DisplayInfo>);
     fn set_platform_additions(&self, data: &str);
@@ -1749,6 +1868,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn clipboard(&self, content: String);
     fn cancel_msgbox(&self, tag: &str);
     fn switch_back(&self, id: &str);
+    #[cfg(all(windows, feature = "flutter"))]
+    fn lan_switch_result(&self, _launched: bool) {}
     fn portable_service_running(&self, running: bool);
     fn on_voice_call_started(&self);
     fn on_voice_call_closed(&self, reason: &str);
@@ -1862,7 +1983,19 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         *self.last_audit_note.lock().unwrap() = String::new();
         // Save recent peers, then push event to flutter. So flutter can refresh peer page.
         self.lc.write().unwrap().handle_peer_info(&pi);
+        #[cfg(all(feature = "flutter", any(windows, target_os = "android")))]
+        {
+            self.update_stream_edge(0);
+            if self.is_default() {
+                let saved = self.get_option("stream-short-edge".into());
+                if let Some(edge) = saved_stream_edge(&saved, &pi.platform_additions, pi.displays.len()) {
+                    self.apply_stream_edge(edge, false);
+                }
+            }
+        }
         self.set_peer_info(&pi);
+        #[cfg(windows)]
+        self.sync_viewer_on_login(self);
         if self.is_file_transfer() {
             self.close_success();
         } else if !self.is_port_forward() && !self.is_terminal() {
@@ -2076,6 +2209,8 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
     }
     let mut remote = Remote::new(handler, receiver, sender);
     remote.io_loop(&key, &token, round).await;
+    #[cfg(all(windows, feature = "flutter"))]
+    remote.report_lan_return(false).await;
     let _ = remote.sync_jobs_status_to_local().await;
 }
 

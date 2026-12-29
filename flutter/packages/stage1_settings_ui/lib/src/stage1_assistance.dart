@@ -230,23 +230,14 @@ class _HomePageBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    final padding = size.width <= 720
-        ? 15.0
-        : (size.width * .0265).clamp(21.0, 38.0).toDouble();
     return SingleChildScrollView(
       primary: false,
-      padding: EdgeInsets.fromLTRB(padding,
-          size.width <= 1100 || size.height <= 780 ? 20 : 26, padding, 26),
+      padding: Stage1HomeStyle.pageInsets(context).copyWith(bottom: 26),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Semantics(
             header: true,
             child: Text(title,
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    fontSize: 26,
-                    height: 36 / 26,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -.5))),
+                style: Stage1HomeStyle.heading(context))),
         const SizedBox(height: 22),
         ...children,
       ]),

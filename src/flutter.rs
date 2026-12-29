@@ -226,7 +226,7 @@ pub unsafe extern "C" fn free_c_args(ptr: *mut *mut c_char, len: c_int) {
 #[cfg(windows)]
 #[no_mangle]
 pub unsafe extern "C" fn get_rustdesk_app_name(buffer: *mut u16, length: i32) -> i32 {
-    let name = crate::platform::wide_string(&crate::get_app_name());
+    let name = crate::platform::wide_string(crate::brand::window_title(&crate::get_app_name()));
     if length > name.len() as i32 {
         std::ptr::copy_nonoverlapping(name.as_ptr(), buffer, name.len());
         return 0;
@@ -236,6 +236,8 @@ pub unsafe extern "C" fn get_rustdesk_app_name(buffer: *mut u16, length: i32) ->
 
 #[derive(Default)]
 struct SessionHandler {
+    #[cfg(windows)]
+    minimized: bool,
     event_stream: Option<StreamSink<EventToUI>>,
     // displays of current session.
     // We need this variable to check if the display is in use before pushing rgba to flutter.
@@ -257,6 +259,7 @@ pub struct FlutterHandler {
     display_rgbas: Arc<RwLock<HashMap<usize, RgbaData>>>,
     peer_info: Arc<RwLock<PeerInfo>>,
     use_texture_render: Arc<AtomicBool>,
+    pub(crate) stream_edge: Arc<AtomicUsize>,
 }
 
 impl Default for FlutterHandler {
@@ -265,6 +268,7 @@ impl Default for FlutterHandler {
             session_handlers: Default::default(),
             display_rgbas: Default::default(),
             peer_info: Default::default(),
+            stream_edge: Default::default(),
             use_texture_render: Arc::new(
                 AtomicBool::new(crate::ui_interface::use_texture_render()),
             ),
@@ -372,6 +376,24 @@ impl Default for VideoRenderer {
     }
 }
 
+#[cfg(all(test, windows, feature = "vram"))]
+#[test]
+fn unavailable_renderer_does_not_publish_a_texture_switch() {
+    let renderer = VideoRenderer {
+        is_support_multi_ui_session: true,
+        map_display_sessions: Default::default(),
+        on_rgba_func: None,
+        on_texture_func: None,
+    };
+    renderer.register_pixelbuffer_texture(0, 1);
+    renderer.register_gpu_output(0, 1);
+    let rgb = scrap::ImageRgb::new(scrap::ImageFormat::ABGR, 4);
+    assert!(!renderer.on_rgba(0, &rgb, 0));
+    assert!(!renderer.on_texture(0, std::ptr::null_mut()));
+    assert!(!renderer.on_texture(0, std::ptr::NonNull::<u8>::dangling().as_ptr() as _));
+    assert_eq!(renderer.map_display_sessions.read().unwrap()[&0].notify_render_type, None);
+}
+
 impl VideoRenderer {
     #[inline]
     fn set_size(&mut self, display: usize, width: usize, height: usize) {
@@ -477,7 +499,7 @@ impl VideoRenderer {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub fn on_rgba(&self, display: usize, rgba: &scrap::ImageRgb) -> bool {
+    pub fn on_rgba(&self, display: usize, rgba: &scrap::ImageRgb, _edge: usize) -> bool {
         let mut write_lock = self.map_display_sessions.write().unwrap();
         let opt_info = if !self.is_support_multi_ui_session {
             write_lock.values_mut().next()
@@ -491,7 +513,12 @@ impl VideoRenderer {
             return false;
         }
 
-        if info.size.0 != rgba.w || info.size.1 != rgba.h {
+        // Keep the layout and pointer transform in native desktop coordinates.
+        #[cfg(windows)]
+        let expected = scrap::stream_size(info.size, _edge as u32);
+        #[cfg(not(windows))]
+        let expected = info.size;
+        if (rgba.w, rgba.h) != info.size && (rgba.w, rgba.h) != expected {
             log::error!(
                 "width/height mismatch: ({},{}) != ({},{})",
                 info.size.0,
@@ -505,18 +532,19 @@ impl VideoRenderer {
                 return false;
             }
         }
-        if let Some(func) = &self.on_rgba_func {
-            unsafe {
-                func(
-                    info.texture_rgba_ptr as _,
-                    rgba.raw.as_ptr() as _,
-                    rgba.raw.len() as _,
-                    rgba.w as _,
-                    rgba.h as _,
-                    rgba.align() as _,
-                )
-            };
-        }
+        let Some(func) = &self.on_rgba_func else {
+            return false;
+        };
+        unsafe {
+            func(
+                info.texture_rgba_ptr as _,
+                rgba.raw.as_ptr() as _,
+                rgba.raw.len() as _,
+                rgba.w as _,
+                rgba.h as _,
+                rgba.align() as _,
+            )
+        };
         if info.notify_render_type != Some(RenderType::PixelBuffer) {
             info.notify_render_type = Some(RenderType::PixelBuffer);
             true
@@ -536,12 +564,13 @@ impl VideoRenderer {
         let Some(info) = opt_info else {
             return false;
         };
-        if info.gpu_output_ptr == usize::default() {
+        if info.gpu_output_ptr == usize::default() || texture.is_null() {
             return false;
         }
-        if let Some(func) = &self.on_texture_func {
-            unsafe { func(info.gpu_output_ptr as _, texture) };
-        }
+        let Some(func) = &self.on_texture_func else {
+            return false;
+        };
+        unsafe { func(info.gpu_output_ptr as _, texture) };
         if info.notify_render_type != Some(RenderType::Texture) {
             info.notify_render_type = Some(RenderType::Texture);
             true
@@ -724,6 +753,9 @@ impl InvokeUiSession for FlutterHandler {
                     "fps",
                     &serde_json::ser::to_string(&status.fps).unwrap_or(NULL.to_owned()),
                 ),
+                ("decode_us", &status.decode_us.map_or(NULL, |v| {
+                    serde_json::to_string(&v).unwrap_or_default()
+                })),
                 ("delay", &status.delay.map_or(NULL, |it| it.to_string())),
                 (
                     "target_bitrate",
@@ -897,10 +929,24 @@ impl InvokeUiSession for FlutterHandler {
         }
     }
 
+    #[cfg(any(windows, target_os = "android"))]
+    fn update_stream_edge(&self, edge: usize) {
+        self.stream_edge.store(edge, Ordering::Relaxed);
+    }
+
+    #[cfg(windows)]
+    fn sync_viewer_on_login(&self, session: &Session<Self>) {
+        let handlers = self.session_handlers.read().unwrap();
+        if sessions::sole_minimized(&handlers) {
+            sessions::send_minimized(session, true);
+        }
+    }
+
     fn set_peer_info(&self, pi: &PeerInfo) {
         let displays = Self::make_displays_msg(&pi.displays);
         let mut features: HashMap<&str, bool> = Default::default();
         for ref f in pi.features.iter() {
+            features.insert("explorer_drop", f.explorer_drop);
             features.insert("privacy_mode", f.privacy_mode);
         }
         // compatible with 1.1.9
@@ -1074,6 +1120,11 @@ impl InvokeUiSession for FlutterHandler {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn clipboard(&self, content: String) {
         self.push_event("clipboard", &[("content", &content)], &[]);
+    }
+
+    #[cfg(windows)]
+    fn lan_switch_result(&self, launched: bool) {
+        self.push_event::<&str>(if launched { "close_connection" } else { "lan_switch_failed" }, &[], &[]);
     }
 
     fn switch_back(&self, peer_id: &str) {
@@ -1269,7 +1320,7 @@ impl FlutterHandler {
     ) {
         for (_, session) in self.session_handlers.read().unwrap().iter() {
             if use_texture_render || session.displays.len() > 1 {
-                if session.renderer.on_rgba(display, rgba) {
+                if session.renderer.on_rgba(display, rgba, self.stream_edge.load(Ordering::Relaxed)) {
                     if let Some(stream) = &session.event_stream {
                         stream.add(EventToUI::Texture(display, false));
                     }
@@ -1420,6 +1471,11 @@ pub fn session_start_(
     }
 
     if let Some(session) = sessions::get_session_by_session_id(session_id) {
+        #[cfg(windows)]
+        if is_connected {
+            // A tab moved out of a minimized window now has a visible owner.
+            sessions::set_minimized(&session, session_id, false);
+        }
         let is_first_ui_session = session.session_handlers.read().unwrap().len() == 1;
         if !is_connected && is_first_ui_session {
             log::info!(
@@ -1819,6 +1875,12 @@ pub fn get_adapter_luid() -> Option<i64> {
     }
     let get_adapter_luid_func = match &*TEXTURE_GPU_RENDERER_PLUGIN {
         Ok(lib) => {
+            // A LUID alone is insufficient if this plugin cannot accept frames.
+            unsafe {
+                lib.symbol::<FlutterGpuTextureRendererPluginCApiSetTexture>(
+                    "FlutterGpuTextureRendererPluginCApiSetTexture",
+                )
+            }.ok()?;
             let find_sym_res = unsafe {
                 lib.symbol::<FlutterGpuTextureRendererPluginCApiGetAdapterLuid>(
                     "FlutterGpuTextureRendererPluginCApiGetAdapterLuid",
@@ -2061,6 +2123,52 @@ pub mod sessions {
     }
 
     #[inline]
+    #[cfg(windows)]
+    pub(super) fn sole_minimized(handlers: &HashMap<SessionID, SessionHandler>) -> bool {
+        handlers.len() == 1 && handlers.values().all(|h| h.minimized)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn send_minimized(s: &Session<FlutterHandler>, hidden: bool) {
+        if !s.is_default() {
+            return;
+        }
+        let supported = serde_json::from_str::<serde_json::Value>(
+            &s.ui_handler.peer_info.read().unwrap().platform_additions,
+        ).ok().and_then(|v| v["viewer_minimized"].as_bool()) == Some(true);
+        if supported {
+            let mut misc = Misc::new();
+            misc.set_viewer_minimized(hidden);
+            let mut msg = Message::new();
+            msg.set_misc(misc);
+            s.send(Data::Message(msg));
+        }
+    }
+
+    fn insert_visible(s: &FlutterSession, id: SessionID, handler: SessionHandler) {
+        let mut handlers = s.session_handlers.write().unwrap();
+        #[cfg(windows)]
+        let was_hidden = sole_minimized(&handlers);
+        handlers.insert(id, handler);
+        #[cfg(windows)]
+        if was_hidden {
+            send_minimized(s, false);
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn set_minimized(s: &FlutterSession, id: &SessionID, hidden: bool) {
+        let mut handlers = s.session_handlers.write().unwrap();
+        let before = sole_minimized(&handlers);
+        if let Some(h) = handlers.get_mut(id) {
+            h.minimized = hidden;
+        }
+        if before != sole_minimized(&handlers) {
+            send_minimized(s, !before);
+        }
+    }
+
+    #[inline]
     pub fn get_session_count(peer_id: String, conn_type: ConnType) -> usize {
         SESSIONS
             .read()
@@ -2146,6 +2254,10 @@ pub mod sessions {
                     if write_lock.is_empty() {
                         remove_peer_key = Some(peer_key.clone());
                     } else {
+                        #[cfg(windows)]
+                        if sole_minimized(&write_lock) {
+                            send_minimized(s, true);
+                        }
                         check_remove_unused_displays(None, id, s, &write_lock);
                     }
                     break;
@@ -2307,16 +2419,11 @@ pub mod sessions {
 
     #[inline]
     pub fn insert_session(session_id: SessionID, conn_type: ConnType, session: FlutterSession) {
-        SESSIONS
-            .write()
-            .unwrap()
-            .entry((session.get_id(), conn_type))
-            .or_insert(session)
-            .ui_handler
-            .session_handlers
-            .write()
-            .unwrap()
-            .insert(session_id, Default::default());
+        {
+            let mut sessions = SESSIONS.write().unwrap();
+            let s = sessions.entry((session.get_id(), conn_type)).or_insert(session);
+            insert_visible(s, session_id, Default::default());
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         update_session_count_to_server();
     }
@@ -2344,12 +2451,7 @@ pub mod sessions {
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let is_support_multi_ui_session = false;
             h.renderer.is_support_multi_ui_session = is_support_multi_ui_session;
-            let _ = s
-                .ui_handler
-                .session_handlers
-                .write()
-                .unwrap()
-                .insert(session_id, h);
+            insert_visible(s, session_id, h);
             // If the session is a single display session, it may be a software rgba rendered display.
             // If this is the second time the display is opened, the old valid flag may be true.
             if displays.len() == 1 {
@@ -2388,6 +2490,34 @@ pub mod sessions {
     mod tests {
         use super::*;
         use hbb_common::{config::OVERWRITE_LOCAL_SETTINGS, tokio::sync::mpsc};
+
+        #[test]
+        #[cfg(windows)]
+        fn minimized_hint_requires_capability_and_single_window() {
+            use hbb_common::protobuf::Message as _;
+            let session = FlutterSession::default();
+            session.lc.write().unwrap().conn_type = ConnType::DEFAULT_CONN;
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            *session.sender.write().unwrap() = Some(tx);
+            let id = SessionID::new_v4();
+            insert_visible(&session, id, Default::default());
+            set_minimized(&session, &id, true);
+            assert!(rx.try_recv().is_err());
+            session.peer_info.write().unwrap().platform_additions =
+                r#"{"viewer_minimized":true}"#.into();
+            session.sync_viewer_on_login(&session);
+            set_minimized(&session, &id, true);
+            insert_visible(&session, SessionID::new_v4(), Default::default());
+            for expected in [true, false] {
+                let Data::Message(msg) = rx.try_recv().unwrap() else { panic!() };
+                let wire = Message::parse_from_bytes(&msg.write_to_bytes().unwrap()).unwrap();
+                assert!(wire.misc().has_viewer_minimized());
+                assert_eq!(wire.misc().viewer_minimized(), expected);
+            }
+            set_minimized(&session, &id, false);
+            set_minimized(&session, &id, true);
+            assert!(rx.try_recv().is_err());
+        }
 
         #[test]
         fn closing_last_desktop_window_stops_same_peer_connections_before_ui_cleanup() {

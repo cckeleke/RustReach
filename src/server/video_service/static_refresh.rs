@@ -64,6 +64,8 @@ fn max_repeat_frames(codec: CodecFormat, quality: f32, backend: HardwareBackend)
 
 #[derive(Debug)]
 pub(super) struct FrameEncodeResult {
+    #[cfg(all(windows, feature = "vram"))]
+    pub(super) codec_cost: Duration,
     pub(super) send_conn_ids: HashSet<i32>,
     pub(super) vpx_no_output: bool,
 }
@@ -78,6 +80,9 @@ pub(super) struct StaticRefresh<'a> {
     width: usize,
     height: usize,
     last_encode: Instant,
+    repeat_time: crate::video_timing::Samples,
+    #[cfg(all(windows, feature = "vram"))]
+    repeat_cost: Duration,
     #[cfg(test)]
     elapsed_since_encode: Duration,
     repeat_output_counter: usize,
@@ -131,6 +136,9 @@ impl<'a> StaticRefresh<'a> {
             width,
             height,
             last_encode: Instant::now(),
+            repeat_time: crate::video_timing::Samples::new("encode_repeat"),
+            #[cfg(all(windows, feature = "vram"))]
+            repeat_cost: Duration::ZERO,
             #[cfg(test)]
             elapsed_since_encode: Duration::ZERO,
             repeat_output_counter: 0,
@@ -143,6 +151,14 @@ impl<'a> StaticRefresh<'a> {
         }
     }
 
+    // A static desktop may have exhausted its refinement budget at low bitrate.
+    // Reuse the last valid source, keeping all failure limits in effect.
+    #[cfg(windows)]
+    pub(super) fn resume_foreground(&mut self) {
+        self.repeat_output_counter = 0;
+        self.repeat_output_limit = 0;
+    }
+
     pub(super) fn on_frame(&mut self, _frame: &EncodeInput) {
         self.repeat_output_counter = 0;
         self.repeat_output_limit = 0;
@@ -150,6 +166,7 @@ impl<'a> StaticRefresh<'a> {
         self.source_ready = false;
         #[cfg(all(windows, feature = "vram"))]
         {
+            self.repeat_cost = Duration::ZERO;
             self.has_texture =
                 matches!(_frame, EncodeInput::Texture((texture, 0)) if !texture.is_null());
         }
@@ -216,6 +233,18 @@ impl<'a> StaticRefresh<'a> {
                 } else {
                     spf
                 };
+                // Preserve initial refinement. For a slow texture encoder, budget
+                // roughly one third of the time for subsequent idle repeats.
+                #[cfg(all(windows, feature = "vram"))]
+                let interval = if self.has_texture && self.repeat_output_counter >= 3 {
+                    interval.max(
+                        self.repeat_cost
+                            .saturating_mul(3)
+                            .min(Duration::from_millis(150)),
+                    )
+                } else {
+                    interval
+                };
                 elapsed < interval
             }
         {
@@ -236,11 +265,29 @@ impl<'a> StaticRefresh<'a> {
                 Ok(())
             })?;
 
+            let started = Instant::now();
             let result = encoder.encode_to_message(frame, ms);
+            let cost = started.elapsed();
+            if crate::video_timing::enabled() {
+                self.repeat_time.record(cost);
+            }
+            #[cfg(all(windows, feature = "vram"))]
+            if self.has_texture {
+                self.repeat_cost = cost;
+            }
             self.last_encode = if matches!(self.codec_format, CodecFormat::VP8 | CodecFormat::VP9) {
                 Instant::now()
             } else {
-                // Align with the capture loop so encoding time does not skip the next tick.
+                // Do not charge time waiting for capture against the idle budget.
+                #[cfg(all(windows, feature = "vram"))]
+                let now = if self.has_texture
+                    && self.repeat_output_counter >= 2
+                    && cost.saturating_mul(3) > spf
+                {
+                    started
+                } else {
+                    now
+                };
                 now
             };
             #[cfg(test)]
@@ -410,6 +457,33 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn minimized_restore_refines_static_picture() {
+        let sp = GenericService::new("restore-test".to_owned(), false);
+        let recorder = Arc::new(Mutex::new(None));
+        let mut refresh = new_refresh(
+            VideoSource::Monitor,
+            CodecFormat::VP9,
+            &sp,
+            &recorder,
+            0,
+            1,
+            1,
+        );
+        let calls = Rc::new(Cell::new(0));
+        refresh.on_frame(&EncodeInput::YUV(&[1]));
+        refresh.on_encoded(true);
+        refresh.repeat_output_counter =
+            max_repeat_frames(CodecFormat::VP9, BR_BALANCED, HardwareBackend::Other);
+        refresh.elapsed_since_encode = Duration::from_secs(60);
+        attempt(&mut refresh, &calls, &[1], Duration::from_millis(33));
+        assert_eq!(calls.get(), 0);
+        refresh.resume_foreground();
+        attempt(&mut refresh, &calls, &[1], Duration::from_millis(33));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
     fn long_network_waits_preserve_budget_and_new_frames_restart_it() {
         let sp = GenericService::new("static-refresh-test".to_owned(), false);
         let recorder = Arc::new(Mutex::new(None));
@@ -545,6 +619,44 @@ mod tests {
             attempt(&mut refresh, &calls, &[], Duration::from_millis(16));
             assert_eq!(calls.get(), 1);
         }
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    #[test]
+    fn texture_budget_preserves_first_repeats_and_resets_on_motion() {
+        let sp = GenericService::new("texture-budget".to_owned(), false);
+        let recorder = Arc::new(Mutex::new(None));
+        let mut refresh = new_refresh(
+            VideoSource::Monitor,
+            CodecFormat::H265,
+            &sp,
+            &recorder,
+            0,
+            1,
+            1,
+        );
+        let calls = Rc::new(Cell::new(0));
+        let texture = std::ptr::NonNull::<u8>::dangling().as_ptr() as _;
+        refresh.on_frame(&EncodeInput::Texture((texture, 0)));
+        refresh.on_encoded(true);
+        for (ms, expected) in [(100, 1), (34, 2), (34, 3), (119, 3), (120, 4)] {
+            refresh.repeat_cost = Duration::from_millis(40);
+            refresh.elapsed_since_encode = Duration::from_millis(ms);
+            attempt(&mut refresh, &calls, &[], Duration::from_millis(16));
+            assert_eq!(calls.get(), expected);
+        }
+        refresh.repeat_cost = Duration::from_secs(1);
+        refresh.elapsed_since_encode = Duration::from_millis(150);
+        attempt(&mut refresh, &calls, &[], Duration::from_millis(16));
+        assert_eq!(calls.get(), 5);
+        refresh.repeat_cost = Duration::from_millis(50);
+        refresh.on_frame(&EncodeInput::Texture((texture, 0)));
+        assert_eq!(refresh.repeat_cost, Duration::ZERO);
+        assert_eq!(refresh.repeat_output_counter, 0);
+        refresh.on_encoded(true);
+        refresh.elapsed_since_encode = Duration::from_millis(100);
+        attempt(&mut refresh, &calls, &[], Duration::from_millis(16));
+        assert_eq!(calls.get(), 6);
     }
 
     #[test]
@@ -785,6 +897,7 @@ mod tests {
             ("FFMPEG", HardwareBackend::Other),
         ] {
             let config = EncoderCfg::VRAM(scrap::vram::VRamEncoderConfig {
+                initial_fps: 30,
                 device: Default::default(),
                 width: 1920,
                 height: 1080,

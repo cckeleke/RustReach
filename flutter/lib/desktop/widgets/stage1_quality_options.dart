@@ -107,12 +107,13 @@ class _Stage1QualityOptionsState extends State<Stage1QualityOptions> {
                     if (item.value == value) choice(item),
               ]),
             ),
-            if (current == kRemoteImageQualityCustom)
-              _CustomQuality(
-                ffi: widget.ffi,
-                id: widget.id,
-                applyOnLoad: _selected == kRemoteImageQualityCustom,
-              ),
+            Stage1CustomQuality(
+              key: ValueKey(current),
+              ffi: widget.ffi,
+              id: widget.id,
+              showBitrate: current == kRemoteImageQualityCustom,
+              applyOnLoad: _selected == kRemoteImageQualityCustom,
+            ),
           ]),
         );
       },
@@ -120,18 +121,23 @@ class _Stage1QualityOptionsState extends State<Stage1QualityOptions> {
   }
 }
 
-class _CustomQuality extends StatefulWidget {
-  const _CustomQuality(
-      {required this.id, required this.ffi, required this.applyOnLoad});
+class Stage1CustomQuality extends StatefulWidget {
+  const Stage1CustomQuality(
+      {super.key,
+      required this.id,
+      required this.ffi,
+      required this.applyOnLoad,
+      this.showBitrate = true});
+  final bool showBitrate;
   final String id;
   final FFI ffi;
   final bool applyOnLoad;
 
   @override
-  State<_CustomQuality> createState() => _CustomQualityState();
+  State<Stage1CustomQuality> createState() => _CustomQualityState();
 }
 
-class _CustomQualityState extends State<_CustomQuality> {
+class _CustomQualityState extends State<Stage1CustomQuality> {
   SessionImageQuality? _options;
   late double _quality, _fps;
   late bool _more;
@@ -147,9 +153,7 @@ class _CustomQualityState extends State<_CustomQuality> {
     final options =
         await loadSessionImageQuality(ffi.sessionId, widget.id, ffi);
     if (!mounted || ffi.closed) return;
-    // Selecting custom must also send the saved targets, as dialog Close did.
-    // Merely reopening an already-custom panel must not write anything.
-    if (widget.applyOnLoad) await options.setValues();
+    if (widget.showBitrate && widget.applyOnLoad) await options.setValues();
     if (!mounted) return;
     setState(() {
       _options = options;
@@ -165,36 +169,37 @@ class _CustomQualityState extends State<_CustomQuality> {
     if (options == null) return const SizedBox.shrink();
     final zh = translate('Connect') == '连接';
     return Column(children: [
-      Row(children: [
-        Expanded(child: Text(zh ? '目标码率' : translate('Bitrate'))),
-        Text('${_quality.round()}%'),
-        if (options.showMoreQuality) ...[
-          Checkbox(
-            value: _more,
-            onChanged: (value) {
-              if (value == null) return;
-              setState(() => _more = value);
-              if (!value && _quality > kMaxQuality) {
-                _quality = kMaxQuality;
-                options.setValues(quality: _quality);
-              }
-            },
-          ),
-          Flexible(child: Text(translate('More'))),
-        ],
-      ]),
-      // Commit at the end of a drag, never on a delayed timer that could
-      // reactivate custom after the user has already switched presets.
-      Slider(
-        min: kMinQuality,
-        max: _more ? kMaxMoreQuality : kMaxQuality,
-        divisions: _more
-            ? ((kMaxMoreQuality - kMinQuality) / 10).round()
-            : ((kMaxQuality - kMinQuality) / 5).round(),
-        value: _quality,
-        onChanged: (v) => setState(() => _quality = v.roundToDouble()),
-        onChangeEnd: (v) => options.setValues(quality: v.roundToDouble()),
-      ),
+      if (widget.showBitrate) ...[
+        Row(children: [
+          Expanded(child: Text(zh ? '目标码率' : translate('Bitrate'))),
+          Text('${_quality.round()}%'),
+          if (options.showMoreQuality) ...[
+            Checkbox(
+              value: _more,
+              onChanged: (value) {
+                if (value == null) return;
+                setState(() => _more = value);
+                if (!value && _quality > kMaxQuality) {
+                  _quality = kMaxQuality;
+                  options.setValues(quality: _quality);
+                }
+              },
+            ),
+            Flexible(child: Text(translate('More'))),
+          ],
+        ]),
+        // Commit at the end of a drag, never on a delayed timer that could
+        // reactivate custom after the user has already switched presets.
+        Slider(
+          min: kMinQuality,
+          max: _more ? kMaxMoreQuality : kMaxQuality,
+          // Discrete sliders restart a thumb animation on every touch update.
+          // Paint immediately and round the displayed/committed values here.
+          value: _quality,
+          onChanged: (v) => setState(() => _quality = v.roundToDouble()),
+          onChangeEnd: (v) => options.setValues(quality: v.roundToDouble()),
+        ),
+      ],
       if (options.showFps) ...[
         Row(children: [
           Expanded(child: Text(zh ? '目标帧率' : translate('FPS'))),
@@ -203,10 +208,9 @@ class _CustomQualityState extends State<_CustomQuality> {
         Slider(
           min: kMinFps,
           max: kMaxFps,
-          divisions: ((kMaxFps - kMinFps) / 5).round(),
           value: _fps,
-          onChanged: (v) => setState(() => _fps = v.roundToDouble()),
-          onChangeEnd: (v) => options.setValues(fps: v.roundToDouble()),
+          onChanged: (v) => setState(() => _fps = (v / 5).round() * 5.0),
+          onChangeEnd: (v) => options.setValues(fps: (v / 5).round() * 5.0),
         ),
       ],
     ]);

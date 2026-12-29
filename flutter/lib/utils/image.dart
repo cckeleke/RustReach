@@ -96,7 +96,10 @@ class ImagePainter extends CustomPainter {
     required this.x,
     required this.y,
     required this.scale,
+    this.desktopSize,
   });
+
+  final Size? desktopSize;
 
   ui.Image? image;
   double x;
@@ -122,8 +125,21 @@ class ImagePainter extends CustomPainter {
     if (isWeb) {
       paint.filterQuality = FilterQuality.high;
     }
-    canvas.drawImage(
-        image!, Offset(x.toInt().toDouble(), y.toInt().toDouble()), paint);
+    final target = desktopSize;
+    // Android touch mapping uses the full pan offset. Rounding in desktop
+    // coordinates would multiply the error by zoom, even at native size.
+    final origin = target != null && !target.isEmpty
+        ? Offset(x, y)
+        : Offset(x.toInt().toDouble(), y.toInt().toDouble());
+    if (target != null && !target.isEmpty &&
+        (target.width != image!.width || target.height != image!.height)) {
+      paint.filterQuality = FilterQuality.low;
+      canvas.drawImageRect(image!,
+          Rect.fromLTWH(0, 0, image!.width.toDouble(), image!.height.toDouble()),
+          origin & target, paint);
+      return;
+    }
+    canvas.drawImage(image!, origin, paint);
   }
 
   @override

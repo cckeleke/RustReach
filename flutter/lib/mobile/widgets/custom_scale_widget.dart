@@ -21,8 +21,8 @@ class _MobileCustomScaleControlsState extends CustomScaleControls<MobileCustomSc
 
   @override
   Widget build(BuildContext context) {
-    // Smaller button size for mobile
-    const smallBtnConstraints = BoxConstraints(minWidth: 32, minHeight: 32);
+    // Keep the slider flexible between the two touch targets.
+    const smallBtnConstraints = BoxConstraints(minWidth: 48, minHeight: 48);
 
     final sliderControl = Slider(
       value: scalePos,

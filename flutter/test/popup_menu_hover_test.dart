@@ -20,7 +20,7 @@ void main() {
         await tester.pump(Duration(milliseconds: milliseconds));
         final background = tester.widget<PhysicalShape>(find.descendant(
             of: menu.approvalRow, matching: find.byType(PhysicalShape)).first);
-        expect(background.color, theme.colorScheme.onSurface.withOpacity(0.08));
+        expect(background.color, theme.hoverColor);
         final innerButton = find.ancestor(
             of: find.text('Request approval'),
             matching: find.byType(TextButton)).first;
@@ -48,7 +48,7 @@ void main() {
           find.ancestor(of: text, matching: find.byType(TextButton)).first;
       final rowInk = Material.of(tester.element(innerButton)) as RenderObject;
       expect(rowInk,
-          paints..rect(color: theme.colorScheme.onSurface.withOpacity(0.08)));
+          paints..rect(color: theme.hoverColor));
       final innerInk = Material.of(tester.element(text)) as RenderObject;
       expect(innerInk, paints..rect(color: Colors.transparent));
       await tester.tap(text);
@@ -77,7 +77,7 @@ void main() {
         await tester.pumpAndSettle();
         final ink = Material.of(tester.element(button)) as RenderObject;
         expect(ink,
-            paints..rect(color: theme.colorScheme.onSurface.withOpacity(0.1)));
+            paints..rect(color: theme.focusColor));
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pump();
         if (action == 'Rename') {
@@ -181,7 +181,7 @@ void main() {
         paints
           ..rect(
               color:
-                  Theme.of(context).colorScheme.onSurface.withOpacity(0.08)));
+                  Theme.of(context).hoverColor));
     await tester.tap(target);
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pumpAndSettle();

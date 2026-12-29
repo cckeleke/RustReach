@@ -552,7 +552,7 @@ fn service_main(arguments: Vec<OsString>) {
 
 pub fn start_os_service() {
     if let Err(e) =
-        windows_service::service_dispatcher::start(crate::get_app_name(), ffi_service_main)
+        windows_service::service_dispatcher::start(registered_service_name(), ffi_service_main)
     {
         log::error!("start_service failed: {}", e);
     }
@@ -672,7 +672,7 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
     };
 
     // Register system service event handler
-    let status_handle = service_control_handler::register(crate::get_app_name(), event_handler)?;
+    let status_handle = service_control_handler::register(registered_service_name(), event_handler)?;
 
     let next_status = ServiceStatus {
         // Should match the one from system service registry
@@ -4367,7 +4367,11 @@ fn get_uninstall_amyuni_idd() -> String {
 
 #[inline]
 pub fn is_self_service_running() -> bool {
-    is_service_running(&crate::get_app_name())
+    is_service_running(&registered_service_name())
+}
+
+fn registered_service_name() -> String {
+    crate::brand::service_name(crate::get_app_name())
 }
 
 pub fn is_service_running(service_name: &str) -> bool {
@@ -4379,7 +4383,7 @@ pub fn is_service_running(service_name: &str) -> bool {
 
 pub fn is_installed_daemon() -> bool {
     const SERVICE_QUERY_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
-    let service_name = crate::get_app_name();
+    let service_name = registered_service_name();
     let service = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .and_then(|manager| manager.open_service(&service_name, ServiceAccess::QUERY_STATUS));
     match service {

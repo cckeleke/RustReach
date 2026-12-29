@@ -16,6 +16,7 @@ import 'package:flutter_hbb/desktop/widgets/menu_button.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/stage1_file_name_dialog.dart';
 import 'package:flutter_hbb/desktop/widgets/stage1_home_style.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_nav_icon.dart';
 import 'package:flutter_hbb/desktop/widgets/stage1_transfer_ui.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -524,7 +525,9 @@ class _FileManagerViewState extends State<FileManagerView> {
     return Container(
       margin: widget.stage1 ? EdgeInsets.zero : const EdgeInsets.all(16.0),
       padding: const EdgeInsets.all(8.0),
-      decoration: isWindows && !isWeb ? Stage1HomeStyle.panel(context) : null,
+      decoration: widget.stage1
+          ? TransferStyle.panel(context)
+          : isWindows && !isWeb ? Stage1HomeStyle.panel(context) : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -628,14 +631,15 @@ class _FileManagerViewState extends State<FileManagerView> {
             Padding(
               padding: const EdgeInsets.fromLTRB(4, 2, 4, 6),
               child: Row(children: [
-                Icon(isLocal ? Icons.computer_rounded : Icons.desktop_windows_outlined,
-                    size: 19, color: Stage1HomeStyle.accent(context)),
+                stage1NavIcon(
+                    isLocal ? Icons.computer_rounded : Icons.desktop_windows_rounded,
+                    Stage1HomeStyle.accent(context), size: 22),
                 const SizedBox(width: 8),
                 Expanded(child: Text(
                   translate(isLocal ? 'Local Computer' : 'Remote Computer'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  style: Stage1HomeStyle.sectionTitle(context),
                 )),
                 FutureBuilder<String>(
                   future: bind.sessionGetPlatform(

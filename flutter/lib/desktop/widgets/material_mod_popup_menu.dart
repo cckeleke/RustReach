@@ -396,6 +396,14 @@ class PopupMenuItemState<T, W extends PopupMenuItem<T>> extends State<W> {
           style: ButtonStyle(
             shape: const MaterialStatePropertyAll(RoundedRectangleBorder()),
             overlayColor: MaterialStateProperty.resolveWith((states) {
+              if (isDesktop && !isWeb) {
+                if (states.contains(WidgetState.pressed)) {
+                  return theme.colorScheme.primary.withOpacity(.20);
+                }
+                if (states.contains(WidgetState.focused)) return theme.focusColor;
+                if (states.contains(WidgetState.hovered)) return theme.hoverColor;
+                return Colors.transparent;
+              }
               final color = theme.colorScheme.onSurface;
               if (states.contains(MaterialState.pressed)) {
                 return color.withOpacity(0.1);

@@ -236,6 +236,7 @@ fn vpx_dropped_capture_repeats_the_latest_frame() {
             EncodeInput::YUV(&latest_yuv),
             100,
             &mut encoder,
+            &mut crate::video_timing::Samples::new("encode_only"),
             recorder.clone(),
             &mut normal_failures,
             &mut first_frame,
@@ -248,8 +249,7 @@ fn vpx_dropped_capture_repeats_the_latest_frame() {
         assert!(result.vpx_no_output);
         refresh.on_frame_encoded(&result);
         assert_eq!(rx.len(), 0);
-        for (elapsed_ms, expected_calls, expected_outputs) in
-            [(99, 2, 0), (100, 3, 0), (100, 4, 1)]
+        for (elapsed_ms, expected_calls, expected_outputs) in [(99, 2, 0), (100, 3, 0), (100, 4, 1)]
         {
             refresh.elapsed_since_encode = Duration::from_millis(elapsed_ms);
             refresh
@@ -266,7 +266,10 @@ fn vpx_dropped_capture_repeats_the_latest_frame() {
             assert_eq!(state.borrow().calls, expected_calls, "{codec:?}");
             assert_eq!(rx.len(), expected_outputs);
         }
-        assert_eq!(state.borrow().inputs, vec![vec![1], vec![2], vec![2], vec![2]]);
+        assert_eq!(
+            state.borrow().inputs,
+            vec![vec![1], vec![2], vec![2], vec![2]]
+        );
         assert_eq!(state.borrow().disabled, 0);
         sp.on_unsubscribe(1);
     }
@@ -295,6 +298,7 @@ fn captured_frame_errors_do_not_enable_repeat() {
             EncodeInput::YUV(&[1]),
             0,
             &mut encoder,
+            &mut crate::video_timing::Samples::new("encode_only"),
             recorder.clone(),
             &mut normal_failures,
             &mut first_frame,
@@ -534,6 +538,7 @@ fn repeats_leave_normal_failure_tracking_and_switching_intact() {
         EncodeInput::YUV(&[1]),
         0,
         &mut encoder,
+        &mut crate::video_timing::Samples::new("encode_only"),
         recorder.clone(),
         &mut normal_failures,
         &mut first_frame,
@@ -552,6 +557,7 @@ fn repeats_leave_normal_failure_tracking_and_switching_intact() {
             EncodeInput::YUV(&[1]),
             0,
             &mut encoder,
+            &mut crate::video_timing::Samples::new("encode_only"),
             recorder.clone(),
             &mut normal_failures,
             &mut first_frame,
@@ -567,6 +573,7 @@ fn repeats_leave_normal_failure_tracking_and_switching_intact() {
         EncodeInput::YUV(&[1]),
         0,
         &mut encoder,
+        &mut crate::video_timing::Samples::new("encode_only"),
         recorder.clone(),
         &mut normal_failures,
         &mut first_frame,

@@ -88,6 +88,8 @@ type ConnMap = HashMap<i32, ConnInner>;
 
 #[derive(Clone, Default)]
 pub struct ConnectionMeta {
+    #[cfg(all(windows, feature = "flutter"))]
+    pub direct_listener: bool,
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
     pub is_kcp: bool,
@@ -637,20 +639,6 @@ pub fn check_zombie() {
         drop(lock);
         std::thread::sleep(Duration::from_millis(100));
     });
-}
-
-/// Start the host server that allows the remote peer to control the current machine.
-///
-/// # Arguments
-///
-/// * `is_server` - Whether the current client is definitely the server.
-/// If true, the server will be started.
-/// Otherwise, client will check if there's already a server and start one if not.
-#[cfg(any(target_os = "android", target_os = "ios"))]
-#[tokio::main]
-pub async fn start_server(_is_server: bool) {
-    allow_err!(crate::trusted_devices::initialize());
-    crate::RendezvousMediator::start_all().await;
 }
 
 /// Start the host server that allows the remote peer to control the current machine.

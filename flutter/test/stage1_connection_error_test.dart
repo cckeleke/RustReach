@@ -14,6 +14,17 @@ class _Binding extends Fake implements RustdeskImpl {
 }
 
 void main() {
+  test('failure guidance distinguishes ID lookup and refused direct access', () {
+    expect(connectionFailureHint('Failed to connect: the target device is offline or does not exist: Please try later'), contains('设备 ID'));
+    expect(connectionFailureHint('Failed to connect to 10.1.2.7:21118: os error 10061'), contains('拒绝'));
+    expect(connectionFailureHint('Failed to connect to 10.1.2.7:21118: timed out'), contains('核对'));
+    final timeout = connectionFailureHint('Failed to connect to 10.1.2.7:21118: deadline has elapsed: Please try later');
+    expect(timeout, contains('10.1.2.7:21118'));
+    expect(timeout, contains('超时'));
+    expect(timeout, contains('被控电脑'));
+    expect(connectionFailureHint('Failed to connect to 203.0.113.8:21118: timed out'), isNot(contains('局域网')));
+    expect(connectionFailureHint('Wrong Password'), isEmpty);
+  });
   setUp(() => platformFFI.setBindingForTesting(_Binding()));
 
   Widget host({required ThemeData theme, required String title, required String message}) =>

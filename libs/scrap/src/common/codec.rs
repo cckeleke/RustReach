@@ -45,6 +45,9 @@ lazy_static::lazy_static! {
     static ref USABLE_ENCODING: Arc<Mutex<Option<SupportedEncoding>>> = Arc::new(Mutex::new(None));
 }
 
+#[cfg(all(windows, feature = "vram"))]
+static AUTO_AVC: Mutex<Option<i32>> = Mutex::new(None);
+
 pub const ENCODE_NEED_SWITCH: &'static str = "ENCODE_NEED_SWITCH";
 
 #[derive(Debug, Clone)]
@@ -68,6 +71,11 @@ pub trait EncoderApi {
 
     #[cfg(feature = "vram")]
     fn input_texture(&self) -> bool;
+
+    #[cfg(all(windows, feature = "vram"))]
+    fn set_fps_hint(&mut self, _fps: u32) -> bool {
+        false
+    }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()>;
 
@@ -268,7 +276,7 @@ impl Encoder {
             .unwrap_or((PreferCodec::Auto.into(), 0));
         let preference = most_frequent.enum_value_or(PreferCodec::Auto);
 
-        // auto: h265 > h264 > av1/vp9/vp8
+        // Prefer hardware, then AV1/VP9/VP8. Respect explicit preferences below.
         let av1_test = Config::get_option(base::config::keys::OPTION_AV1_TEST) != "N";
         let mut auto_codec = if av1_useable && av1_test {
             CodecFormat::AV1
@@ -278,8 +286,34 @@ impl Encoder {
         if h264_useable {
             auto_codec = CodecFormat::H264;
         }
-        if h265_useable {
+        // For a single auto viewer prefer a texture path over a CPU readback.
+        let prefer_texture = cfg!(windows)
+            && decodings.len() == 1
+            && decodings
+                .values()
+                .all(|d| d.prefer == PreferCodec::Auto.into())
+            && h264vram_encoding
+            && !h265vram_encoding;
+        if h265_useable && !prefer_texture {
             auto_codec = CodecFormat::H265;
+        }
+        #[cfg(all(windows, feature = "vram"))]
+        {
+            let mut choice = AUTO_AVC.lock().unwrap();
+            if decodings.len() != 1
+                || !h264vram_encoding
+                || !h265vram_encoding
+                || !decodings.iter().any(|(id, d)| {
+                    Some(*id) == *choice
+                        && d.prefer == PreferCodec::Auto.into()
+                        && d.ability_h264 > 0
+                        && d.ability_h265 > 0
+                })
+            {
+                *choice = None;
+            } else {
+                auto_codec = CodecFormat::H264;
+            }
         }
         if auto_codec == CodecFormat::VP9 || auto_codec == CodecFormat::AV1 {
             let mut system = System::new();
@@ -326,6 +360,25 @@ impl Encoder {
     #[inline]
     pub fn negotiated_codec() -> CodecFormat {
         ENCODE_CODEC_FORMAT.lock().unwrap().clone()
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    pub fn auto_dual_peer() -> Option<i32> {
+        let peers = PEER_DECODINGS.lock().unwrap();
+        if peers.len() != 1 {
+            return None;
+        }
+        let (&id, d) = peers.iter().next()?;
+        (d.prefer == PreferCodec::Auto.into() && d.ability_h264 > 0 && d.ability_h265 > 0)
+            .then_some(id)
+    }
+
+    #[cfg(all(windows, feature = "vram"))]
+    pub fn select_auto_avc(id: i32, avc: bool) {
+        if Self::auto_dual_peer() == Some(id) {
+            *AUTO_AVC.lock().unwrap() = avc.then_some(id);
+            Self::update(EncodingUpdate::Check);
+        }
     }
 
     pub fn supported_encoding() -> SupportedEncoding {
@@ -401,7 +454,13 @@ impl Encoder {
     }
 
     pub fn use_i444(config: &EncoderCfg) -> bool {
-        let decodings = PEER_DECODINGS.lock().unwrap().clone();
+        // The hardware paths below always use 4:2:0. Avoid cloning every
+        // peer's capabilities on every captured frame.
+        #[cfg(feature = "vram")]
+        if matches!(config, EncoderCfg::VRAM(_)) {
+            return false;
+        }
+        let decodings = PEER_DECODINGS.lock().unwrap();
         let prefer_i444 = decodings
             .iter()
             .all(|d| d.1.prefer_chroma == Chroma::I444.into());
@@ -627,6 +686,49 @@ impl Decoder {
         self.valid
     }
 
+    #[cfg(windows)]
+    pub fn diagnostic_backend(&self) -> &'static str {
+        #[cfg(feature = "vram")]
+        if self.h264_vram.is_some() || self.h265_vram.is_some() {
+            return "gpu_vram";
+        }
+        #[cfg(feature = "hwcodec")]
+        if let Some(dec) = self.h264_ram.as_ref().or(self.h265_ram.as_ref()) {
+            return if dec.hardware_active() {
+                "gpu_ram"
+            } else {
+                "cpu"
+            };
+        }
+        if self.valid {
+            "cpu"
+        } else {
+            "unavailable"
+        }
+    }
+
+    /// Decode a stale reference without materializing its RGB output.
+    #[cfg(all(windows, feature = "hwcodec"))]
+    pub fn advance_ram_delta(&mut self, frame: &video_frame::Union) -> Option<ResultType<bool>> {
+        // None means untouched. Once submitted, even an error must not be retried.
+        let (decoder, frames) = match frame {
+            video_frame::Union::H264s(f) => (self.h264_ram.as_mut()?, f),
+            video_frame::Union::H265s(f) => (self.h265_ram.as_mut()?, f),
+            _ => return None,
+        };
+        let [packet] = frames.frames.as_slice() else {
+            return None;
+        };
+        if packet.key || packet.data.is_empty() || !decoder.hardware_active() {
+            return None;
+        }
+        Some(
+            decoder
+                .decode(&packet.data)
+                .map(|images| !images.is_empty()),
+        )
+    }
+
     // rgb [in/out] fmt and stride must be set in ImageRgb
     pub fn handle_video_frame(
         &mut self,
@@ -772,10 +874,10 @@ impl Decoder {
     ) -> ResultType<bool> {
         let mut ret = false;
         for h264 in frames.frames.iter() {
-            for image in decoder.decode(&h264.data)? {
-                // TODO: just process the last frame
+            for image in decoder.decode(&h264.data)?.iter().rev() {
                 if image.to_fmt(rgb, i420).is_ok() {
                     ret = true;
+                    break;
                 }
             }
         }
@@ -790,11 +892,11 @@ impl Decoder {
     ) -> ResultType<bool> {
         let mut ret = false;
         for h26x in frames.frames.iter() {
-            for image in decoder.decode(&h26x.data)? {
+            if let Some(frame) = decoder.latest_texture(&h26x.data)? {
                 *texture = ImageTexture {
-                    texture: image.frame.texture,
-                    w: image.frame.width as _,
-                    h: image.frame.height as _,
+                    texture: frame.texture,
+                    w: frame.width as _,
+                    h: frame.height as _,
                 };
                 ret = true;
             }

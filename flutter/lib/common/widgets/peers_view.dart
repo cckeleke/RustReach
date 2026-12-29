@@ -14,6 +14,7 @@ import 'package:visibility_detector/visibility_detector.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../common.dart';
+import 'package:stage1_settings_ui/stage1_settings_ui.dart' show Stage1BusyIndicator;
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import 'peer_card.dart';
@@ -215,13 +216,59 @@ class _PeersViewState extends State<_PeersView>
             builder: (context, snapshot) {
               if (snapshot.hasError) return Center(child: Text(translate('Error')));
               final data = snapshot.data;
-              if (data == null) return const Center(child: CircularProgressIndicator());
+              if (data == null) {
+                return Center(child: isDesktop && !isWeb
+                    ? const Stage1BusyIndicator()
+                    : const CircularProgressIndicator());
+              }
               if (snapshot.connectionState == ConnectionState.done &&
                   query.isNotEmpty && data.peers.isEmpty) {
                 return Stage1EmptySearch(translate: translate, onClear: () {
                   peerSearchTextController.clear();
                   peerSearchText.value = '';
                 });
+              }
+              if (isMobile) {
+                // A batch operation always belongs to a single category.
+                final count = data.favorites;
+                final recent = data.peers.skip(count).toList();
+                gFFI.peerTabModel.setCurrentTabCachedPeers(recent);
+                if (data.peers.isEmpty) {
+                  return Center(child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(translate('empty_recent_tip'), textAlign: TextAlign.center)));
+                }
+                Widget card(int i) {
+                  final peer = data.peers[i];
+                  return VisibilityDetector(key: ValueKey(_cardId(peer.id)),
+                    onVisibilityChanged: onVisibilityChanged,
+                    child: i < count ? favorites.peerCardBuilder(peer) : widget.peerCardBuilder(peer));
+                }
+                final zh = translate('Connect') == '连接';
+                Widget heading(String text, VoidCallback? onTap) => Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(onPressed: onTap,
+                    icon: const Icon(Icons.chevron_right_rounded, size: 18),
+                    label: Text(text)));
+                return CustomScrollView(slivers: [
+                  if (count > 0) ...[
+                    SliverToBoxAdapter(child: heading(zh ? '常用设备' : translate('Favorites'), widget.onManage)),
+                    SliverToBoxAdapter(child: SizedBox(
+                      height: (90 * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.5)).toDouble(),
+                      child: ListView.separated(scrollDirection: Axis.horizontal,
+                        itemCount: count, separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (context, i) => SizedBox(
+                          width: (MediaQuery.sizeOf(context).width - 64).clamp(225.0, 320.0).toDouble(),
+                          child: card(i))))),
+                    if (recent.isNotEmpty)
+                      SliverToBoxAdapter(child: Padding(
+                        padding: const EdgeInsets.fromLTRB(10,16,10,10),
+                        child: Text(translate('Recent sessions'),style: Theme.of(context).textTheme.titleSmall))),
+                  ],
+                  SliverList(delegate: SliverChildBuilderDelegate(
+                    (_, i) => Padding(padding: const EdgeInsets.only(bottom: 8),child: card(count+i)),
+                    childCount: recent.length)),
+                ]);
               }
               return Obx(() => Stage1DeviceGrid(translate: translate,
                 count: data.peers.length, favoriteCount: data.favorites,
@@ -272,24 +319,11 @@ class _PeersViewState extends State<_PeersView>
             );
           }
           return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  Icons.sentiment_very_dissatisfied_rounded,
-                  color: Theme.of(context).tabBarTheme.labelColor,
-                  size: 40,
-                ).paddingOnly(bottom: 10),
-                Text(
-                  translate(
-                    _emptyMessages[widget.peers.loadEvent] ?? 'Empty',
-                  ),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: Theme.of(context).tabBarTheme.labelColor,
-                  ),
-                ),
-              ],
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Text(translate(_emptyMessages[peers.loadEvent] ?? 'Empty'),
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
             ),
           );
         } else {
@@ -426,9 +460,9 @@ class _PeersViewState extends State<_PeersView>
             }
             return child;
           } else {
-            return const Center(
-              child: CircularProgressIndicator(),
-            );
+            return Center(child: isDesktop && !isWeb
+                ? const Stage1BusyIndicator()
+                : const CircularProgressIndicator());
           }
         },
         future: matchPeers(filters[0].value, filters[1].value, peers.peers),
@@ -632,11 +666,46 @@ class DiscoveredPeersView extends BasePeersView {
 
   @override
   Widget build(BuildContext context) {
-    final widget = super.build(context);
+    return _LanScanScope(child: super.build(context));
+  }
+}
+
+class _LanScanScope extends StatefulWidget {
+  const _LanScanScope({required this.child});
+  final Widget child;
+
+  @override
+  State<_LanScanScope> createState() => _LanScanScopeState();
+}
+
+class _LanScanScopeState extends State<_LanScanScope> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
     bind.mainLoadLanPeers();
     bind.mainDiscover();
-    return widget;
+    if (isWindows && !isWeb) {
+      _timer = Timer.periodic(const Duration(seconds: 15), (_) {
+        final state = WidgetsBinding.instance.lifecycleState;
+        if (state != AppLifecycleState.hidden &&
+            state != AppLifecycleState.paused &&
+            gFFI.peerTabModel.currentTab == PeerTabIndex.lan.index) {
+          bind.mainDiscover();
+        }
+      });
+    }
   }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class AddressBookPeersView extends BasePeersView {

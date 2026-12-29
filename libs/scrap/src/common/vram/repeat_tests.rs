@@ -35,6 +35,22 @@ unsafe fn texture(
     height: u32,
     shade: u8,
 ) -> Com<ID3D11Texture2D> {
+    texture_with_bind(
+        device,
+        width,
+        height,
+        shade,
+        D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
+    )
+}
+
+unsafe fn texture_with_bind(
+    device: *mut ID3D11Device,
+    width: u32,
+    height: u32,
+    shade: u8,
+    bind: u32,
+) -> Com<ID3D11Texture2D> {
     let pixels = pixels(width, height, shade);
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
@@ -47,9 +63,13 @@ unsafe fn texture(
             Quality: 0,
         },
         Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
+        BindFlags: bind,
         CPUAccessFlags: 0,
-        MiscFlags: D3D11_RESOURCE_MISC_SHARED,
+        MiscFlags: if bind & D3D11_BIND_RENDER_TARGET != 0 {
+            D3D11_RESOURCE_MISC_SHARED
+        } else {
+            0
+        },
     };
     let data = D3D11_SUBRESOURCE_DATA {
         pSysMem: pixels.as_ptr() as _,
@@ -240,5 +260,242 @@ fn hardware_repeats_own_pixels_and_reset_on_recreation() {
         }
         assert!(tested > 0, "no hardware encoders were tested");
         eprintln!("Validated {tested} encoder/codec/resolution combinations");
+    }
+}
+
+// Run on demand, never changes system-wide scheduling or captures a desktop.
+#[test]
+#[ignore = "needs physical D3D11 and H264 hardware"]
+fn scaled_h264_round_trip() {
+    run_scaled(false);
+}
+
+#[test]
+#[ignore = "needs physical D3D11 and H264 hardware"]
+fn gpu_pressure_round_trip() {
+    run_scaled(true);
+}
+
+fn run_scaled(pressure: bool) {
+    use crate::{dxgi::scale::TextureScaler, AdapterDevice, Frame};
+    use std::time::Instant;
+    unsafe {
+        let mut raw = ptr::null_mut();
+        assert_eq!(CreateDXGIFactory1(&IDXGIFactory1::uuidof(), &mut raw), 0);
+        let factory = Com(raw as *mut IDXGIFactory1);
+        let mut tested = 0;
+        for index in 0.. {
+            let mut raw = ptr::null_mut();
+            let result = (*factory.0).EnumAdapters1(index, &mut raw);
+            if result == DXGI_ERROR_NOT_FOUND {
+                break;
+            }
+            assert_eq!(result, 0);
+            let adapter = Com(raw);
+            let mut desc = mem::zeroed();
+            assert_eq!((*adapter.0).GetDesc1(&mut desc), 0);
+            let vendor = match desc.VendorId {
+                0x10de => Driver::NV,
+                0x8086 => Driver::MFX,
+                0x1002 => Driver::AMF,
+                _ => continue,
+            };
+            let luid = ((desc.AdapterLuid.HighPart as i64) << 32) | desc.AdapterLuid.LowPart as i64;
+            let mut dev = Com(ptr::null_mut());
+            let mut context = Com(ptr::null_mut());
+            assert_eq!(
+                D3D11CreateDevice(
+                    adapter.0 as _,
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    ptr::null_mut(),
+                    0,
+                    ptr::null(),
+                    0,
+                    D3D11_SDK_VERSION,
+                    &mut dev.0,
+                    ptr::null_mut(),
+                    &mut context.0
+                ),
+                0
+            );
+            let device = AdapterDevice {
+                device: dev.0 as _,
+                vendor_id: desc.VendorId,
+                luid,
+            };
+            let ctx = EncodeContext {
+                f: FeatureContext {
+                    driver: Driver::FFMPEG,
+                    vendor: vendor.clone(),
+                    luid,
+                    data_format: DataFormat::H264,
+                },
+                d: DynamicContext {
+                    device: Some(device.device),
+                    width: 1728,
+                    height: 1080,
+                    kbitrate: 2500,
+                    framerate: 45,
+                    gop: MAX_GOP as _,
+                },
+            };
+            let Ok(native) = Encoder::new(ctx.clone()) else {
+                continue;
+            };
+            let mut encoder = VRamEncoder {
+                encoder: native,
+                format: DataFormat::H264,
+                ctx,
+                bitrate: 2500,
+            };
+            let mut decoder = Decoder::new(DecodeContext {
+                name: "h264".into(),
+                device_type: AVHWDeviceType::AV_HWDEVICE_TYPE_NONE,
+                thread_count: 1,
+            })
+            .unwrap();
+            if pressure {
+                if desc.VendorId != 0x8086 {
+                    continue;
+                }
+                let mut output = ptr::null_mut();
+                if (*adapter.0).EnumOutputs(0, &mut output) != 0 {
+                    continue;
+                }
+                let _output = Com(output);
+                let frames = [
+                    texture(dev.0, 2560, 1600, 32),
+                    texture(dev.0, 2560, 1600, 224),
+                ];
+                let mut scaler = TextureScaler::new(device, (2560, 1600), (1728, 1080)).unwrap();
+                let mut pts = 0;
+                // Independent D3D device simulates redraws. No desktop capture or real input.
+                assert!(encoder.set_fps_hint(45));
+                for hz in [120, 80, 60, 45, 45, 60, 80, 120] {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let worker = std::thread::spawn(move || {
+                        let mut raw = ptr::null_mut();
+                        assert_eq!(CreateDXGIFactory1(&IDXGIFactory1::uuidof(), &mut raw), 0);
+                        let factory = Com(raw as *mut IDXGIFactory1);
+                        let mut raw = ptr::null_mut();
+                        assert_eq!((*factory.0).EnumAdapters1(index, &mut raw), 0);
+                        let adapter = Com(raw);
+                        let mut background = Com(ptr::null_mut());
+                        let mut ctx = Com(ptr::null_mut());
+                        assert_eq!(
+                            D3D11CreateDevice(
+                                adapter.0 as _,
+                                D3D_DRIVER_TYPE_UNKNOWN,
+                                ptr::null_mut(),
+                                0,
+                                ptr::null(),
+                                0,
+                                D3D11_SDK_VERSION,
+                                &mut background.0,
+                                ptr::null_mut(),
+                                &mut ctx.0
+                            ),
+                            0
+                        );
+                        let input = texture(background.0, 2560, 1600, 100);
+                        let mut load = TextureScaler::new(
+                            AdapterDevice {
+                                device: background.0 as _,
+                                vendor_id: 0x8086,
+                                luid,
+                            },
+                            (2560, 1600),
+                            (2304, 1440),
+                        )
+                        .unwrap();
+                        load.test_shader(true);
+                        let start = Instant::now();
+                        tx.send(start).unwrap();
+                        let mut count = 0;
+                        while start.elapsed().as_millis() < 2600 {
+                            let begin = Instant::now();
+                            for _ in 0..10 {
+                                let _ = load.scale(&Frame::Texture((input.0 as _, 0))).unwrap();
+                            }
+                            (*ctx.0).Flush();
+                            count += 1;
+                            std::thread::sleep(
+                                (std::time::Duration::from_secs(1) / hz)
+                                    .saturating_sub(begin.elapsed()),
+                            );
+                        }
+                        count
+                    });
+                    let start = rx.recv().unwrap();
+                    let mut times = Vec::new();
+                    let mut n = 0;
+                    while start.elapsed().as_millis() < 2500 {
+                        let frame = Frame::Texture((frames[n % 2].0 as _, 0));
+                        let began = Instant::now();
+                        let Frame::Texture(out) = scaler.scale(&frame).unwrap() else {
+                            panic!("texture")
+                        };
+                        let encoded = encoder
+                            .encode_to_message(EncodeInput::Texture(out), pts)
+                            .unwrap();
+                        if n >= 8 {
+                            times.push(began.elapsed().as_micros());
+                        }
+                        check_picture(&mut decoder, encoded, 1728, 1080, n % 2 == 1, pts);
+                        pts += 22;
+                        n += 1;
+                        std::thread::sleep(
+                            std::time::Duration::from_micros(22222).saturating_sub(began.elapsed()),
+                        );
+                    }
+                    let draws = worker.join().unwrap();
+                    times.sort_unstable();
+                    assert!(!times.is_empty());
+                    println!("pressure {vendor:?} hz={hz} redraws={draws} frames={n} median_us={} p95_us={}",
+                        times[times.len()/2], times[times.len()*95/100]);
+                }
+                tested += 1;
+                continue;
+            }
+            let mut pts = 0;
+            for bind in [
+                D3D11_BIND_SHADER_RESOURCE,
+                D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
+            ] {
+                let frames = [
+                    texture_with_bind(dev.0, 2560, 1600, 32, bind),
+                    texture_with_bind(dev.0, 2560, 1600, 224, bind),
+                ];
+                for shader in [false, true, true, false] {
+                    let mut scaler =
+                        TextureScaler::new(device, (2560, 1600), (1728, 1080)).unwrap();
+                    scaler.test_shader(shader);
+                    let mut times = Vec::new();
+                    for n in 0..40 {
+                        let input = Frame::Texture((frames[n % 2].0 as _, 0));
+                        let began = Instant::now();
+                        let Frame::Texture(out) = scaler.scale(&input).unwrap() else {
+                            panic!("missing texture")
+                        };
+                        let encoded = encoder
+                            .encode_to_message(EncodeInput::Texture(out), pts)
+                            .unwrap();
+                        if n >= 8 {
+                            times.push(began.elapsed().as_micros());
+                        }
+                        check_picture(&mut decoder, encoded, 1728, 1080, n % 2 == 1, pts);
+                        pts += 22;
+                    }
+                    assert_eq!(scaler.path() == "shader", shader);
+                    times.sort_unstable();
+                    println!(
+                        "scaled {vendor:?} bind={bind} shader={shader} median_us={} p95_us={}",
+                        times[15], times[30]
+                    );
+                }
+            }
+            tested += 1;
+        }
+        assert!(tested > 0);
     }
 }

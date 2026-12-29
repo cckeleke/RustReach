@@ -164,18 +164,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           installation: _stage1Installation(zh),
           update: _stage1Update(zh),
           footer: [
-            buildPresetPasswordWarning(
-              loading: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Stage1HomeStyle.accent(context),
-                  ),
-                ),
-              ),
-            ),
+            buildPresetPasswordWarning(loading: const SizedBox.shrink()),
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value,
                 installationInSidebar: true)),
           ],
@@ -951,6 +940,12 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       }
     });
     Get.put<RxBool>(svcStopped, tag: 'stop-service');
+    // Warm the LAN list without prompting or changing the network profile.
+    if (isWindows && !isWeb && !bind.isIncomingOnly() &&
+        mainGetBoolOptionSync(kOptionEnableLanDiscovery) &&
+        gFFI.peerTabModel.visibleEnabledOrderedIndexs.contains(PeerTabIndex.lan.index)) {
+      bind.mainDiscover();
+    }
     rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);
 
     screenToMap(window_size.Screen screen) => {
@@ -1164,7 +1159,7 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
       title: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.key, color: MyTheme.accent),
+          Icon(Icons.key, color: stage1 ? Stage1HomeStyle.accent(context) : MyTheme.accent),
           (isWindows && !isWeb && !bind.isIncomingOnly() && !bind.isOutgoingOnly() && !bind.isCustomClient())
               ? Flexible(child: Text(translate("Set Password")).paddingOnly(left: 10))
               : Text(translate("Set Password")).paddingOnly(left: 10),

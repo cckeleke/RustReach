@@ -703,7 +703,10 @@ class RelativeMouseModel {
     try {
       await bind.sessionSendMouse(
         sessionId: sessionId,
-        msg: json.encode(modify(msg)),
+        // Mode markers are control messages. Rust rejects an enable marker
+        // that carries mouse buttons or live keyboard modifiers.
+        msg: json.encode(
+            msg.containsKey('relative_mouse_mode') ? msg : modify(msg)),
       );
       return true;
     } catch (e) {

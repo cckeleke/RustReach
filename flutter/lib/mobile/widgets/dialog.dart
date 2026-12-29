@@ -108,7 +108,7 @@ void showServerSettingsWithValue(
       return ret;
     }
 
-    final windows = isWindows && !isWeb;
+    final windows = (isWindows || isMobile) && !isWeb;
     final stacked = windows && (MediaQuery.sizeOf(context).width < 500 ||
         MediaQuery.textScalerOf(context).scale(14) > 18);
     Widget buildField(

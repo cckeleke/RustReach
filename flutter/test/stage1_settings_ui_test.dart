@@ -91,13 +91,16 @@ void main() {
               categories: const SizedBox.shrink(),
               body: Column(children: [
                 Stage1SettingSwitchTile(
-                    label: 'Editable', value: false, onChanged: changes.add),
+                    label: 'Editable', labelSuffix: const Icon(Icons.help_outline),
+                    value: false, onChanged: changes.add),
                 const Stage1SettingSwitchTile(
                     label: 'Fixed', value: true, onChanged: null),
               ]),
             )),
         MyTheme.lightTheme));
     final switches = find.byType(Switch);
+    expect(tester.getTopLeft(find.byIcon(Icons.help_outline)).dx,
+        closeTo(tester.getTopRight(find.text('Editable')).dx + 5, 1));
     final left = tester.getTopLeft(switches.first);
     final right = tester.getTopRight(switches.first);
     expect(right.dx - left.dx, lessThanOrEqualTo(44));

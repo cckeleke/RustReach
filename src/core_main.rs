@@ -105,6 +105,28 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
         i += 1;
     }
+    #[cfg(all(windows, feature = "flutter"))]
+    let web_remote_settings = if args.first().map(String::as_str) == Some("--web-remote") {
+        if _is_elevate || _is_run_as_system || _is_quick_support || no_server
+            || crate::common::is_custom_client()
+        {
+            return Some(CoreMainAction::ExitFailure(hbb_common::anyhow::anyhow!(
+                "Web remote requires the normal interactive Windows client"
+            )));
+        }
+        let settings = match crate::web_remote::Settings::parse(&args[1..]) {
+            Ok(settings) => settings,
+            Err(err) => return Some(CoreMainAction::ExitFailure(err)),
+        };
+        args.clear();
+        Some(settings)
+    } else {
+        None
+    };
+    #[cfg(all(windows, feature = "flutter"))]
+    let web_remote = web_remote_settings.is_some();
+    #[cfg(not(all(windows, feature = "flutter")))]
+    let web_remote = false;
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if args.is_empty() {
         #[cfg(target_os = "linux")]
@@ -145,7 +167,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     if _is_flutter_invoke_new_connection {
         return core_main_invoke_new_connection(std::env::args()).map(CoreMainAction::StartUi);
     }
-    let click_setup = cfg!(windows) && args.is_empty() && crate::common::is_setup(&arg_exe);
+    let click_setup = cfg!(windows) && !web_remote && args.is_empty() && crate::common::is_setup(&arg_exe);
     if click_setup && !config::is_disable_installation() {
         args.push("--install".to_owned());
         flutter_args.push("--install".to_string());
@@ -192,6 +214,12 @@ pub fn core_main() -> Option<CoreMainAction> {
         }
     }
     hbb_common::init_log(false, &log_name);
+    #[cfg(all(windows, feature = "flutter"))]
+    if let Some(settings) = web_remote_settings {
+        if let Err(err) = crate::web_remote::start(settings) {
+            return Some(CoreMainAction::ExitFailure(err));
+        }
+    }
 
     // linux uni (url) go here.
     #[cfg(all(target_os = "linux", feature = "flutter"))]
@@ -224,6 +252,11 @@ pub fn core_main() -> Option<CoreMainAction> {
 
         #[cfg(windows)]
         {
+            // The test launcher verifies the writer before a LAN scan or session.
+            // Do not initialize counters in tray, service or helper processes.
+            if args.is_empty() && crate::video_timing::testing() {
+                crate::video_timing::metric(format_args!("recorder started=true"));
+            }
             crate::platform::try_remove_temp_update_files();
             hbb_common::config::PeerConfig::preload_peers();
         }
@@ -841,7 +874,7 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
         use winapi::um::winuser::WM_USER;
         let res = crate::platform::send_message_to_hnwd(
             &crate::platform::FLUTTER_RUNNER_WIN32_WINDOW_CLASS,
-            &crate::get_app_name(),
+            crate::brand::window_title(&crate::get_app_name()),
             (WM_USER + 2) as _, // referred from unilinks desktop pub
             uni_links.as_str(),
             false,

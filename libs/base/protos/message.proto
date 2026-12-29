@@ -104,6 +104,7 @@ message Features {
   bool privacy_mode = 1;
   bool terminal = 2;
   bool port_forward_mux = 3;
+  bool explorer_drop = 4;
 }
 
 message CodecAbility {
@@ -700,9 +701,25 @@ message OptionMessage {
   BoolOption disable_camera = 17;
   BoolOption terminal_persistent = 18;
   BoolOption show_my_cursor = 19;
+  // Remote desktop only. 0: unchanged, 1: native, otherwise short edge in pixels.
+  uint32 stream_short_edge = 20;
+}
+
+// Optional Windows test builds only. Zero denotes absent for cap and decode_us_plus_one.
+message RrVideoStats {
+  uint32 display = 1;
+  uint32 fps = 2;
+  uint32 target = 3;
+  uint32 cap = 4;
+  uint32 decode_us_plus_one = 5;
+  uint32 queue = 6;
+  uint32 codec = 7; // 0 unknown, 1 VP8, 2 VP9, 3 AV1, 4 H264, 5 H265
+  bool direct = 8;
 }
 
 message TestDelay {
+  bool request_video_stats = 101;
+  RrVideoStats video_stats = 102;
   int64 time = 1;
   bool from_client = 2;
   uint32 last_delay = 3;
@@ -872,7 +889,20 @@ message Misc {
     // is rebuilt, and held again, the next time it is shown, before any connection names it
     // by id again, so the shape just selected is always there to give.
     uint64 request_cursor_data = 39;
+    ExplorerDrop explorer_drop = 40;
+    bool viewer_minimized = 41;
   }
+}
+
+message ExplorerDrop {
+  uint32 request_id = 1;
+  sint32 x = 2;
+  sint32 y = 3;
+  bool selection = 4;
+  bool reply = 5;
+  repeated string paths = 6;
+  bool native_target = 7;
+  string finish_ticket = 8;
 }
 
 message VoiceCallRequest {

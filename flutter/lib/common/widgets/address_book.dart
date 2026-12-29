@@ -21,6 +21,7 @@ import 'package:flex_color_picker/flex_color_picker.dart';
 
 import '../../common.dart';
 import '../../desktop/widgets/stage1_workspace.dart';
+import '../../desktop/widgets/stage1_home_style.dart';
 import 'dialog.dart';
 import 'login.dart';
 
@@ -38,6 +39,15 @@ class AddressBook extends StatefulWidget {
 
 class _AddressBookState extends State<AddressBook> {
   var menuPos = RelativeRect.fill;
+
+  bool get _desktop => Stage1Workspace.of(context) != null;
+
+  BoxDecoration _tagPanel(double legacyRadius) => _desktop
+      ? Stage1HomeStyle.panel(context).copyWith(
+          border: Border.all(color: Stage1HomeStyle.line(context)))
+      : BoxDecoration(
+          borderRadius: BorderRadius.circular(legacyRadius),
+          border: Border.all(color: Theme.of(context).colorScheme.background));
 
   @override
   Widget build(BuildContext context) => Obx(() {
@@ -69,7 +79,13 @@ class _AddressBookState extends State<AddressBook> {
                   !gFFI.abModel.current.canWrite())
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Text(translate('Read-only')),
+                  child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    Icon(Icons.lock_outline_rounded, size: 15,
+                        color: Stage1HomeStyle.secondaryText(context)),
+                    const SizedBox(width: 6),
+                    Flexible(child: Text(translate('Read-only'),
+                        style: TextStyle(color: Stage1HomeStyle.secondaryText(context)))),
+                  ]),
                 ),
               Expanded(
                 child: Obx(() => stateGlobal.isPortrait.isTrue
@@ -87,10 +103,7 @@ class _AddressBookState extends State<AddressBook> {
         Offstage(
             offstage: hideAbTagsPanel.value,
             child: Container(
-              decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                      color: Theme.of(context).colorScheme.background)),
+              decoration: _tagPanel(12),
               child: Container(
                 height: double.infinity,
                 child: Column(
@@ -124,10 +137,7 @@ class _AddressBookState extends State<AddressBook> {
         Offstage(
             offstage: hideAbTagsPanel.value,
             child: Container(
-              decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(
-                      color: Theme.of(context).colorScheme.background)),
+              decoration: _tagPanel(6),
               child: Container(
                 padding:
                     const EdgeInsets.fromLTRB(padding, 0, padding, padding),
@@ -241,6 +251,15 @@ class _AddressBookState extends State<AddressBook> {
 
     final isOptFixed = isOptionFixed(kOptionCurrentAbName);
     return DropdownButton2<String>(
+      dropdownStyleData: _desktop
+          ? DropdownStyleData(
+              elevation: 4,
+              decoration: BoxDecoration(
+                color: Stage1HomeStyle.surface(context),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Stage1HomeStyle.line(context)),
+              ))
+          : const DropdownStyleData(),
       value: gFFI.abModel.currentName.value,
       onChanged: isOptFixed
           ? null
@@ -370,8 +389,26 @@ class _AddressBookState extends State<AddressBook> {
         if (ab.currentAbPeers.isEmpty && !ab.currentAbLoading.value &&
             ab.abPullError.value.isEmpty &&
             ab.currentAbPushError.value.isEmpty) {
-          return Center(child: Text(translate('Connect') == '连接'
-              ? '地址簿中没有设备' : 'No devices in this address book'));
+          return Center(child: SingleChildScrollView(
+            primary: false,
+            padding: const EdgeInsets.all(12),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Stage1HomeStyle.accent(context).withOpacity(.1),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Padding(padding: const EdgeInsets.all(12),
+                  child: Icon(Icons.contact_page_outlined, size: 26,
+                      color: Stage1HomeStyle.accent(context))),
+              ),
+              const SizedBox(height: 12),
+              Text(translate('Connect') == '连接'
+                  ? '地址簿中没有设备' : 'No devices in this address book',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Stage1HomeStyle.secondaryText(context))),
+            ]),
+          ));
         }
         return Align(
           alignment: Alignment.topLeft,
@@ -626,7 +663,7 @@ class _AddressBookState extends State<AddressBook> {
                                   passwordVisible
                                       ? Icons.visibility
                                       : Icons.visibility_off,
-                                  color: MyTheme.lightTheme.primaryColor),
+                                  color: isDesktop && !isWeb ? Stage1HomeStyle.accent(context) : MyTheme.lightTheme.primaryColor),
                               onPressed: () {
                                 setState(() {
                                   passwordVisible = !passwordVisible;

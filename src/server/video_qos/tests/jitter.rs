@@ -1,5 +1,22 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn stream_edge_is_session_scoped_and_shared_viewers_keep_native() {
+    let mut q = stable_qos();
+    q.user_stream_edge(1, 720);
+    for invalid in [0, 360, u32::MAX] {
+        q.user_stream_edge(1, invalid);
+        assert_eq!(q.stream_edge(), 720);
+    }
+    q.on_connection_open(2);
+    assert_eq!(q.stream_edge(), 0);
+    q.on_connection_close(2);
+    assert_eq!(q.stream_edge(), 720);
+    q.user_stream_edge(1, 1);
+    assert_eq!(q.stream_edge(), 0);
+}
+
 fn abr_session() -> VideoQoS {
     let mut qos = stable_qos();
     qos.new_display("test".to_owned());
@@ -25,6 +42,27 @@ fn bitrate_reduction_precedes_ordinary_fps_reduction() {
     assert_eq!(qos.fps(), FPS);
     qos.user_network_delay(1, 400);
     assert!(qos.fps() < FPS);
+}
+
+#[test]
+fn early_strong_cut_requires_severe_and_rising_excess() {
+    for (first, second, strong) in [
+        (400, 800, true),
+        (600, 600, false),
+        (800, 400, false),
+        (200, 500, false),
+        (550, 650, false),
+    ] {
+        let mut qos = abr_session();
+        let original = qos.ratio();
+        qos.user_network_delay(1, first);
+        assert_eq!(qos.ratio(), original);
+        qos.user_network_delay(1, second);
+        assert_eq!(qos.ratio() <= original * 0.5, strong, "{first} -> {second}");
+        let after = qos.ratio();
+        qos.user_network_delay(1, 1200);
+        assert_eq!(qos.ratio(), after, "respect the existing cooldown");
+    }
 }
 
 #[test]

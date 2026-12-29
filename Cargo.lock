@@ -3868,6 +3868,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
+
+[[package]]
 name = "humantime"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3899,6 +3905,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa 1.0.11",
  "pin-project-lite",
  "pin-utils",
@@ -7102,6 +7109,9 @@ dependencies = [
  "hbb_common",
  "hex",
  "hound",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "image 0.24.9",
  "impersonate_system",
  "include_dir",
@@ -7154,6 +7164,7 @@ dependencies = [
  "termios 0.3.3",
  "tiny-skia",
  "tokio",
+ "tokio-rustls",
  "totp-rs",
  "tray-icon",
  "ttf-parser",
@@ -7164,6 +7175,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "webrtc",
  "winapi 0.3.9",
  "windows 0.61.1",
  "windows-service",

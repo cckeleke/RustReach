@@ -35,7 +35,7 @@ class _ScanPageState extends State<ScanPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Scan QR'),
+        title: Text(translate('Connect') == '连接' ? '扫码' : 'Scan QR', overflow: TextOverflow.ellipsis),
         actions: [
           _buildImagePickerButton(),
           _buildFlashToggleButton(),
@@ -55,7 +55,7 @@ class _ScanPageState extends State<ScanPage> {
       key: qrKey,
       onQRViewCreated: _onQRViewCreated,
       overlay: QrScannerOverlayShape(
-        borderColor: Colors.red,
+        borderColor: Theme.of(context).colorScheme.primary,
         borderRadius: 10,
         borderLength: 30,
         borderWidth: 10,
@@ -110,18 +110,16 @@ class _ScanPageState extends State<ScanPage> {
 
   Widget _buildImagePickerButton() {
     return IconButton(
-      color: Colors.white,
       icon: Icon(Icons.image_search),
-      iconSize: 32.0,
+      iconSize: 24.0,
       onPressed: _pickImage,
     );
   }
 
   Widget _buildFlashToggleButton() {
     return IconButton(
-      color: Colors.yellow,
       icon: Icon(Icons.flash_on),
-      iconSize: 32.0,
+      iconSize: 24.0,
       onPressed: () async {
         await controller?.toggleFlash();
       },
@@ -130,9 +128,8 @@ class _ScanPageState extends State<ScanPage> {
 
   Widget _buildCameraSwitchButton() {
     return IconButton(
-      color: Colors.white,
       icon: Icon(Icons.switch_camera),
-      iconSize: 32.0,
+      iconSize: 24.0,
       onPressed: () async {
         await controller?.flipCamera();
       },

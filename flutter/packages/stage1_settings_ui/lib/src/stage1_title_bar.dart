@@ -55,12 +55,8 @@ class Stage1TitleBar extends StatelessWidget {
                   onDoubleTap: onMaximize,
                   child: Row(textDirection: TextDirection.ltr, children: [
                     SizedBox(width: (compact ? 10.0 : 19.0) - edge),
-                    SvgPicture.string(
-                      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-                      '<rect x="1" y="1" width="22" height="22" rx="6" fill="#5359e9"/>'
-                      '<path fill="white" d="m4 12 6-6v4h4V6l6 6-6 6v-4h-4v4z"/></svg>',
-                      width: 26,
-                      height: 26,
+                    Stage1BrandMark(
+                      size: 26,
                       semanticsLabel: compact ? brandName : null,
                     ),
                     if (!compact) ...[
@@ -87,7 +83,7 @@ class Stage1TitleBar extends StatelessWidget {
                 label: translate('Theme'),
                 width: 34,
                 size: 18,
-                color: dark ? const Color(0xffbdc6d7) : const Color(0xff626d83),
+                color: Stage1HomeStyle.secondaryText(context),
                 path: dark
                     ? 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0'
                     : 'M20.9 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 10.9 11Z',
@@ -155,8 +151,9 @@ class _CaptionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final hover = dark ? const Color(0x18a5b4ef) : const Color(0x178395c1);
+    final hover = Stage1HomeStyle.hover(context);
+    final focus = Stage1HomeStyle.focus(context);
+    final pressed = Stage1HomeStyle.pressed(context);
     bool active(Set<WidgetState> states) =>
         states.contains(WidgetState.hovered) ||
         states.contains(WidgetState.focused) ||
@@ -171,11 +168,9 @@ class _CaptionButton extends StatelessWidget {
           style: ButtonStyle(
             visualDensity: VisualDensity.standard,
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            animationDuration: MediaQuery.of(context).disableAnimations
-                ? Duration.zero
-                : Stage1HomeStyle.interaction,
+            animationDuration: Stage1HomeStyle.duration(context),
             shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
-                borderRadius: BorderRadius.all(Radius.circular(7)))),
+                borderRadius: BorderRadius.all(Radius.circular(Stage1HomeStyle.controlRadius)))),
             overlayColor: const WidgetStatePropertyAll(Colors.transparent),
             padding: WidgetStateProperty.resolveWith((states) =>
                 EdgeInsets.only(
@@ -185,14 +180,16 @@ class _CaptionButton extends StatelessWidget {
                     ? Colors.transparent
                     : close
                         ? const Color(0xffd73647)
-                        : hover),
+                        : states.contains(WidgetState.pressed)
+                            ? pressed
+                            : states.contains(WidgetState.focused) ? focus : hover),
             foregroundColor: WidgetStateProperty.resolveWith(
                 (states) => close && active(states) ? Colors.white : color),
           ),
           child: Builder(
               builder: (context) => SvgPicture.string(
                     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
-                    '<path fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" '
+                    '<path fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" '
                     'stroke-linejoin="round" d="$path"/></svg>',
                     width: size,
                     height: size,
@@ -204,4 +201,21 @@ class _CaptionButton extends StatelessWidget {
       ),
     );
   }
+}
+
+class Stage1BrandMark extends StatelessWidget {
+  const Stage1BrandMark({super.key, required this.size, this.semanticsLabel});
+
+  final double size;
+  final String? semanticsLabel;
+
+  @override
+  Widget build(BuildContext context) => SvgPicture.string(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<rect x="1" y="1" width="22" height="22" rx="6" fill="#5359e9"/>'
+        '<path fill="white" d="m4 12 6-6v4h4V6l6 6-6 6v-4h-4v4z"/></svg>',
+        width: size,
+        height: size,
+        semanticsLabel: semanticsLabel,
+      );
 }

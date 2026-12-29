@@ -11,6 +11,38 @@ use crate::{
     ui_session_interface::{InvokeUiSession, Session},
 };
 
+// Keep normal decoder backpressure and never persist a diagnostic target.
+fn sweep_target(seconds: u64, quick: bool) -> Option<usize> {
+    if quick {
+        return match seconds {
+            0..=12 => Some(120),
+            13..=25 => Some(60),
+            _ => None,
+        };
+    }
+    match seconds {
+        0..=15 => Some(120),
+        16..=31 => Some(90),
+        32..=47 => Some(60),
+        48..=63 => Some(30),
+        _ => None,
+    }
+}
+
+#[test]
+fn sweep_target_boundaries() {
+    for (i, target) in [120, 90, 60, 30].into_iter().enumerate() {
+        for offset in [0, 15] {
+            assert_eq!(sweep_target(i as u64 * 16 + offset, false), Some(target));
+        }
+    }
+    assert_eq!(sweep_target(64, false), None);
+    assert_eq!(sweep_target(u64::MAX, false), None);
+    for (t, target) in [(0, Some(120)), (12, Some(120)), (13, Some(60)), (25, Some(60)), (26, None), (u64::MAX, None)] {
+        assert_eq!(sweep_target(t, true), target);
+    }
+}
+
 // Empirical no-data window before exposing the restart reconnect state to the UI.
 // Restart msgbox text is kept as a legacy UI fallback; Flutter handles the type as a control event.
 const RESTART_REMOTE_DEVICE_NO_DATA_TIMEOUT: Duration = Duration::from_secs(5);
@@ -40,7 +72,6 @@ use base::{
     all(target_os = "macos", feature = "unix-file-copy-paste")
 ))]
 use clipboard::ContextSend;
-use crossbeam_queue::ArrayQueue;
 #[cfg(not(target_os = "ios"))]
 use hbb_common::tokio::sync::mpsc::error::TryRecvError;
 use hbb_common::{
@@ -98,11 +129,22 @@ pub struct Remote<T: InvokeUiSession> {
     elevation_requested: bool,
     peer_info: ParsedPeerInfo,
     video_threads: HashMap<usize, VideoThread>,
+    #[cfg(all(windows, feature = "perf-diagnostics"))]
+    performance: Option<crate::video_timing::session::Receiver>,
+    test_fps: Option<usize>,
     last_auto_fps: Option<usize>,
     chroma: Arc<RwLock<Option<Chroma>>>,
     last_record_state: bool,
     sent_close_reason: bool,
     cursor_dedupe: CursorDedupe,
+    #[cfg(all(windows, feature = "flutter"))]
+    pauses: VideoPauses,
+    #[cfg(all(windows, feature = "flutter"))]
+    mouse_queue: crate::video_timing::Samples,
+    #[cfg(all(windows, feature = "flutter"))]
+    mouse_write: crate::video_timing::Samples,
+    #[cfg(all(windows, feature = "flutter"))]
+    lan_switch: Option<Instant>,
     trusted_device: crate::trusted_devices::client::Session,
 }
 
@@ -152,13 +194,36 @@ impl<T: InvokeUiSession> Remote<T> {
             elevation_requested: false,
             peer_info: Default::default(),
             video_threads: Default::default(),
+            #[cfg(all(windows, feature = "perf-diagnostics"))]
+            performance: None,
+            test_fps: None,
             last_auto_fps: None,
             chroma: Default::default(),
             last_record_state: false,
             sent_close_reason: false,
             cursor_dedupe: Default::default(),
+            #[cfg(all(windows, feature = "flutter"))]
+            pauses: VideoPauses::default(),
+            #[cfg(all(windows, feature = "flutter"))]
+            mouse_queue: crate::video_timing::Samples::new("client_mouse_queue"),
+            #[cfg(all(windows, feature = "flutter"))]
+            mouse_write: crate::video_timing::Samples::new("client_mouse_write"),
+            #[cfg(all(windows, feature = "flutter"))]
+            lan_switch: None,
             trusted_device: Default::default(),
         }
+    }
+
+    #[cfg(all(windows, feature = "flutter"))]
+    pub(crate) async fn report_lan_return(&self, success: bool) {
+        let key = self.handler.lc.write().unwrap().lan_return_key.take();
+        let Some(key) = key else { return };
+        let result = crate::ipc::Data::LanReturnResult(key, self.handler.get_id(), success);
+        let _ = time::timeout(Duration::from_millis(800), async {
+            if let Ok(mut ipc) = crate::ipc::connect(600, "").await {
+                let _ = ipc.send(&result).await;
+            }
+        }).await;
     }
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
@@ -286,6 +351,25 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut status_timer =
                     crate::rustdesk_interval(time::interval(Duration::new(1, 0)));
                 let mut fps_instant = Instant::now();
+                let mode = std::env::var("RUSTREACH_FPS_SWEEP");
+                let quick = mode.as_deref() == Ok("quick");
+                let sweep = cfg!(windows) && self.handler.is_default()
+                    && crate::video_timing::testing()
+                    && (quick || mode.as_deref() == Ok("1"));
+                let mut sweep_start: Option<Instant> = None;
+                let plan = if sweep { std::env::var("RUSTREACH_TEST_CODEC").unwrap_or_default() } else { String::new() };
+                let codecs: Vec<_> = plan.split(',').take(5).collect();
+                let mut round = 0;
+                let mut pending: Option<Instant> = None;
+                if sweep {
+                    self.handler.lc.write().unwrap().test_codec_index = 0;
+                }
+                #[cfg(all(windows, feature = "perf-diagnostics"))]
+                {
+                    self.performance = self.handler.is_default()
+                        .then(Default::default);
+                }
+                self.test_fps = None;
 
                 let _keep_it = client::hc_connection(feedback, rendezvous_server, token).await;
                 let mut last_recv_time = Instant::now();
@@ -296,6 +380,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 loop {
                     tokio::select! {
                         res = peer.next() => {
+                            let _branch = crate::video_timing::branch("peer");
                             if let Some(res) = res {
                                 match res {
                                     Err(err) => {
@@ -303,7 +388,16 @@ impl<T: InvokeUiSession> Remote<T> {
                                         break;
                                     }
                                     Ok(ref bytes) => {
-                                        last_recv_time = Instant::now();
+                                        let now = Instant::now();
+                                        if received && crate::video_timing::testing() {
+                                            let gap = now.duration_since(last_recv_time);
+                                            if gap >= Duration::from_millis(120) {
+                                                crate::video_timing::metric(format_args!(
+                                                    "io_gap elapsed_us={}", gap.as_micros()
+                                                ));
+                                            }
+                                        }
+                                        last_recv_time = now;
                                         if !received {
                                             received = true;
                                             self.handler.update_received(true);
@@ -326,6 +420,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         d = self.receiver.recv() => {
+                            let _branch = crate::video_timing::branch("ui");
                             if let Some(d) = d {
                                 if !self.handle_msg_from_ui(d, &mut peer).await {
                                     break;
@@ -333,10 +428,12 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _msg = rx_clip_client.recv() => {
+                            let _branch = crate::video_timing::branch("clipboard");
                             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                             self.handle_local_clipboard_msg(&mut peer, _msg).await;
                         }
                         _ = self.timer.tick() => {
+                            let _branch = crate::video_timing::branch("jobs");
                             if last_recv_time.elapsed() >= SEC30 {
                                 self.handler.msgbox("error", "Connection Error", "Timeout", "");
                                 break;
@@ -352,6 +449,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = status_timer.tick() => {
+                            let _branch = crate::video_timing::branch("status");
+                            #[cfg(all(windows, feature = "flutter"))]
+                            if self.lan_switch.is_some_and(|start| start.elapsed() >= Duration::from_secs(95)) {
+                                self.lan_switch = None;
+                            }
                             if self.handler.is_restarting_remote_device()
                                 && last_recv_time.elapsed() >= RESTART_REMOTE_DEVICE_NO_DATA_TIMEOUT
                             {
@@ -390,7 +492,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                             let elapsed = fps_instant.elapsed().as_millis();
-                            if elapsed < 1000 {
+                            // A nominal 1 s tick often lands at 999 ms on Windows.
+                            // Keep measuring against actual elapsed time, excluding catch-up ticks.
+                            if !feedback_due(elapsed) {
                                 continue;
                             }
                             fps_instant = Instant::now();
@@ -398,13 +502,80 @@ impl<T: InvokeUiSession> Remote<T> {
                             speed = speed * 1000 / elapsed as usize;
                             let speed = format!("{:.2}kB/s", speed as f32 / 1024 as f32);
 
-                            let fps = self.video_threads.iter().map(|(k, v)| {
-                                // Correcting the inaccuracy of status_timer
-                                (k.clone(), (*v.frame_count.read().unwrap() as i32) * 1000 / elapsed as i32)
-                            }).collect::<HashMap<usize, i32>>();
-                            self.video_threads.iter().for_each(|(_, v)| {
-                                *v.frame_count.write().unwrap() = 0;
-                            });
+                            let mut fps = HashMap::new();
+                            let mut decode_us = HashMap::new();
+                            for (&display, thread) in &self.video_threads {
+                                let stats = std::mem::take(&mut *thread.frame_stats.write().unwrap());
+                                fps.insert(display, stats.count as i32 * 1000 / elapsed as i32);
+                                if let Some(mean) = stats.mean_decode_us() {
+                                    decode_us.insert(display, mean);
+                                }
+                            }
+                            if crate::video_timing::testing() {
+                                for (display, rate) in &fps {
+                                    crate::video_timing::metric(format_args!(
+                                        "receive display={display} fps={rate} speed={speed} direct={direct}"
+                                    ));
+                                }
+                            }
+                            if sweep && round < codecs.len() {
+                                let wanted = codecs[round];
+                                let actual = format!("{:?}", self.video_format);
+                                let live = fps.values().any(|v| *v > 0);
+                                let matches = wanted.is_empty() || actual == wanted;
+                                if live && matches && sweep_start.is_none() {
+                                    sweep_start = Some(Instant::now());
+                                    crate::video_timing::metric(format_args!(
+                                        "codec_begin index={round} codec={actual}"
+                                    ));
+                                }
+                                // Wait for real frames before starting each clock. Never score a fallback.
+                                let skipped = if sweep_start.is_some() {
+                                    !matches
+                                } else {
+                                    (live || pending.is_some()) && pending.get_or_insert_with(Instant::now).elapsed().as_secs() >= 8
+                                };
+                                let elapsed = sweep_start.map(|t| t.elapsed()).unwrap_or_default();
+                                let target = if skipped || sweep_start.is_none() { None } else { sweep_target(elapsed.as_secs(), quick) };
+                                if target != self.test_fps {
+                                    self.test_fps = target;
+                                    self.last_auto_fps = None;
+                                    crate::video_timing::metric(format_args!(
+                                        "sweep target={} elapsed_ms={}", target.unwrap_or(0), elapsed.as_millis()
+                                    ));
+                                }
+                                if skipped || (sweep_start.is_some() && target.is_none()) {
+                                    crate::video_timing::metric(format_args!(
+                                        "codec_end index={round} wanted={wanted} actual={actual} skipped={}", skipped as u8
+                                    ));
+                                    round += 1;
+                                    sweep_start = None;
+                                    pending = Some(Instant::now());
+                                    if round < codecs.len() {
+                                        let msg = {
+                                            let mut lc = self.handler.lc.write().unwrap();
+                                            lc.test_codec_index = round;
+                                            lc.update_supported_decodings()
+                                        };
+                                        allow_err!(peer.send(&msg).await);
+                                    } else {
+                                        crate::video_timing::metric(format_args!("codec_done count={round}"));
+                                    }
+                                }
+                            }
+                            #[cfg(all(windows, feature = "perf-diagnostics"))]
+                            if let Some(report) = &mut self.performance {
+                                let target = self.handler.lc.read().unwrap().custom_fps.lock().unwrap().unwrap_or(30);
+                                for (&display, &rate) in &fps {
+                                    let queue = self.video_threads[&display].video_queue.read().unwrap().len();
+                                    report.sample(display, self.video_format, direct, rate.max(0) as usize,
+                                        target, self.last_auto_fps, decode_us.get(&display).copied(), queue);
+                                }
+                                if fps.len() != 1 {
+                                    report.clear_pending();
+                                }
+                                report.tick();
+                            }
                             self.fps_control(direct, fps.clone(), &mut peer).await;
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
@@ -421,6 +592,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handler.update_quality_status(QualityStatus {
                                 speed: Some(speed),
                                 fps,
+                                decode_us: Some(decode_us),
                                 chroma,
                                 codec_format,
                                 ..Default::default()
@@ -450,6 +622,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.handler.on_establish_connection_error(err.to_string());
             }
         }
+        #[cfg(all(windows, feature = "perf-diagnostics"))]
+        drop(self.performance.take());
         self.handle_disconnected(round);
         #[cfg(target_os = "android")]
         for job in &mut self.write_jobs {
@@ -763,6 +937,39 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
+        #[cfg(all(windows, feature = "flutter"))]
+        if matches!(data, Data::QueuedMouse(..)) {
+            // Drain only ready events in FIFO order. Never wait for another move,
+            // combine drag points, or continue beyond a keyboard/control boundary.
+            let start = std::time::Instant::now();
+            let mut next = data;
+            for index in 0..4 {
+                let Data::QueuedMouse(msg, queued) = next else {
+                    return self.handle_one_ui_event(next, peer).await;
+                };
+                self.mouse_queue.finish(queued);
+                let write = crate::video_timing::start();
+                if !self.handle_one_ui_event(Data::Message(msg), peer).await {
+                    return false;
+                }
+                self.mouse_write.finish(write);
+                if crate::video_timing::testing() {
+                    self.pauses.last_mouse = Some(Instant::now());
+                }
+                if index == 3 || start.elapsed() >= Duration::from_millis(1) {
+                    break;
+                }
+                match self.receiver.try_recv() {
+                    Ok(event) => next = event,
+                    Err(_) => break,
+                }
+            }
+            return true;
+        }
+        self.handle_one_ui_event(data, peer).await
+    }
+
+    async fn handle_one_ui_event(&mut self, data: Data, peer: &mut Stream) -> bool {
         match data {
             Data::Close => {
                 self.send_close_reason(peer, "").await;
@@ -826,6 +1033,12 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
             }
             Data::Message(msg) => {
+                #[cfg(all(windows, feature = "perf-diagnostics"))]
+                if let (Some(report), Some(message::Union::MouseEvent(event))) =
+                    (&mut self.performance, msg.union.as_ref())
+                {
+                    report.pointer(event.mask);
+                }
                 let msg = self.trusted_device.outgoing(msg);
                 // The Flutter clipboard broadcast is process-wide, so a clipboard can reach this
                 // round's queue before the round has logged in; it is dropped here, on the round
@@ -856,6 +1069,14 @@ impl<T: InvokeUiSession> Remote<T> {
                         self.initial_clipboard_pending = false;
                     }
                     Some(message::Union::Misc(misc)) => match misc.union {
+                        #[cfg(all(windows, feature = "flutter"))]
+                        Some(misc::Union::SwitchSidesRequest(_))
+                            if crate::lan::lan_switch_ip(&self.handler.get_id()).is_some() => {
+                            if self.lan_switch.is_some_and(|start| start.elapsed() < Duration::from_secs(2)) {
+                                return true;
+                            }
+                            self.lan_switch = Some(Instant::now());
+                        }
                         Some(misc::Union::Option(ref option)) => {
                             if option.custom_fps > 0 {
                                 self.last_auto_fps = None;
@@ -1559,17 +1780,6 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
-    fn contains_key_frame(vf: &VideoFrame) -> bool {
-        use video_frame::Union::*;
-        match &vf.union {
-            Some(vf) => match vf {
-                Vp8s(f) | Vp9s(f) | Av1s(f) | H264s(f) | H265s(f) => f.frames.iter().any(|e| e.key),
-                _ => false,
-            },
-            None => false,
-        }
-    }
-
     // Currently, this function only considers decoding speed and queue length, not network delay.
     // The controlled end can consider auto fps as the maximum decoding fps.
     #[inline]
@@ -1589,7 +1799,7 @@ impl<T: InvokeUiSession> Remote<T> {
         });
         let custom_fps = self.handler.lc.read().unwrap().custom_fps.clone();
         let custom_fps = custom_fps.lock().unwrap().clone();
-        let mut custom_fps = custom_fps.unwrap_or(30);
+        let mut custom_fps = self.test_fps.or(custom_fps).unwrap_or(30);
         if custom_fps < 5 || custom_fps > 120 {
             custom_fps = 30;
         }
@@ -1619,12 +1829,94 @@ impl<T: InvokeUiSession> Remote<T> {
             limited_fps = custom_fps;
         }
         let last_auto_fps = self.last_auto_fps;
+        let software = matches!(self.video_format, CodecFormat::VP8 | CodecFormat::VP9 | CodecFormat::AV1);
+        // Software decoders can saturate below 60. Only back off on measured
+        // queue pressure, never merely because the desktop is idle.
+        let floor = if software { 30 } else { 60 };
+        let adaptive = cfg!(all(windows, feature = "flutter", feature = "hwcodec"))
+            && direct && custom_fps > floor && self.video_threads.len() == 1
+            && !self.last_record_state && !self.handler.is_view_camera();
+        let mut pressure = false;
+        let mut clean_hardware_step = false;
+        let mut recent_delay = false;
+        for (display, thread) in self.video_threads.iter_mut() {
+            let delayed = std::mem::take(&mut thread.video_queue.write().unwrap().delayed_frames);
+            let ctl = &mut thread.fps_control;
+            if !adaptive || last_auto_fps.is_none() {
+                if ctl.recovering || last_auto_fps.is_none() {
+                    ctl.idle_counter = 0;
+                    ctl.clear_samples = 0;
+                }
+                ctl.recovering = false;
+                ctl.clean_ticks = 0;
+                continue;
+            }
+            let old = last_auto_fps.unwrap_or_default();
+            let received = real_fps_map.get(display).copied().unwrap_or(0).max(0) as usize;
+            let hardware_format = matches!(self.video_format, CodecFormat::H264 | CodecFormat::H265);
+            let clean = delayed == 0 && max_queue_len == 0 && received >= 5;
+            let prior_clean = ctl.clean_ticks;
+            ctl.clean_ticks = if clean { prior_clean.saturating_add(1) } else { 0 };
+            // A single short burst can drain before feedback. Require a stable
+            // history and spare decode capacity. A repeat still brakes immediately.
+            let drained = hardware_format && !ctl.recovering && prior_clean >= 3
+                && old == custom_fps && max_queue_len == 0 && (3..=6).contains(&delayed)
+                && received * 100 >= old * 85 && min_decode_fps >= old + old / 4;
+            if drained {
+                ctl.idle_counter = 0;
+                ctl.clear_samples = 0;
+            } else if delayed >= 3 || max_queue_len >= 4 || (software && delayed >= 2) {
+                pressure = true;
+                ctl.recovering = true;
+                ctl.idle_counter = 0;
+                ctl.clear_samples = 0;
+                limited_fps = limited_fps.min((old * 4 / 5).max(floor).min(old));
+            } else if ctl.recovering {
+                // Do not jump to the decoder estimate after a burst. Once the
+                // current cap is sustained, allow another small step per clean
+                // tick. Even a drained short stall breaks that streak.
+                if hardware_format {
+                    recent_delay = delayed != 0;
+                    clean_hardware_step = !recent_delay && max_queue_len == 0
+                        && old >= 60 && received * 100 >= old * 95
+                        && limited_fps >= (old + 6).min(custom_fps);
+                }
+                // After two active, drained samples probe faster, still bounded
+                // by the requested rate and the measured decoder ceiling.
+                let step = if software { 3 } else { 6 };
+                let accelerated = (hardware_format || software) && ctl.clean_ticks >= 2
+                    && old >= 60 && received * 100 >= old * 95
+                    && min_decode_fps >= custom_fps + custom_fps / 4;
+                limited_fps = limited_fps.min(old + if accelerated { 2 * step } else { step });
+                if old >= custom_fps {
+                    ctl.recovering = false;
+                }
+            }
+            if crate::video_timing::testing() && (pressure || drained || ctl.recovering) {
+                crate::video_timing::metric(format_args!(
+                    "queue_feedback delayed={delayed} pending={max_queue_len} pressure={pressure} limit={limited_fps} drained={drained} clean={}", ctl.clean_ticks
+                ));
+            }
+        }
+        // A direct single-display session can recover after downscaling once
+        // two active samples show an empty queue and ample decoder headroom.
+        let fast_recovery = cfg!(windows) && direct && self.video_threads.len() == 1
+            && max_queue_len == 0
+            && last_auto_fps.is_some_and(|old| limited_fps >= old + (old / 4).max(3));
         let displays = self.video_threads.keys().cloned().collect::<Vec<_>>();
         let mut fps_trending = |display: usize| {
             let thread = self.video_threads.get_mut(&display)?;
             let ctl = &mut thread.fps_control;
             let len = thread.video_queue.read().unwrap().len();
             let decode_fps = thread.decode_fps.read().unwrap().clone()?;
+            let can_recover = if ctl.recovering { clean_hardware_step } else { fast_recovery };
+            ctl.clear_samples = if can_recover && len == 0
+                && real_fps_map.get(&display).copied().unwrap_or(0) >= 5
+            {
+                ctl.clear_samples.saturating_add(1)
+            } else {
+                0
+            };
             let last_auto_fps = last_auto_fps.clone().unwrap_or(custom_fps as _);
             if ctl.inactive_counter > inactive_threshold {
                 return None;
@@ -1633,9 +1925,21 @@ impl<T: InvokeUiSession> Remote<T> {
                 ctl.idle_counter = 0;
                 return Some(false);
             }
+            if ctl.recovering && (pressure || recent_delay || len != 0
+                || real_fps_map.get(&display).copied().unwrap_or(0) < 5)
+            {
+                ctl.idle_counter = 0;
+                return None;
+            }
             if len <= 1 {
                 ctl.idle_counter += 1;
-                if ctl.idle_counter > 3 && last_auto_fps + 3 <= limited_fps {
+                let stable = if ctl.recovering {
+                    ctl.idle_counter >= 2 || ctl.clear_samples >= 2
+                } else {
+                    ctl.idle_counter > 3 || ctl.clear_samples >= 2
+                };
+                let final_step = ctl.recovering && limited_fps == custom_fps && last_auto_fps < custom_fps;
+                if stable && (last_auto_fps + 3 <= limited_fps || final_step) {
                     return Some(true);
                 }
             }
@@ -1645,7 +1949,7 @@ impl<T: InvokeUiSession> Remote<T> {
             None
         };
         let trendings: Vec<_> = displays.iter().map(|k| fps_trending(*k)).collect();
-        let should_decrease = trendings.iter().any(|v| *v == Some(false));
+        let should_decrease = pressure || trendings.iter().any(|v| *v == Some(false));
         let should_increase = !should_decrease && trendings.iter().any(|v| *v == Some(true));
         if last_auto_fps.is_none() || should_decrease || should_increase {
             // limited_fps to ensure decoding is faster than encoding
@@ -1666,8 +1970,18 @@ impl<T: InvokeUiSession> Remote<T> {
                 msg.set_misc(misc);
                 // Send inline so a queued manual FPS update is applied after this decision.
                 allow_err!(peer.send(&msg).await);
+                if crate::video_timing::testing() {
+                    crate::video_timing::metric(format_args!(
+                        "fps_control requested={custom_fps} decoder_capacity={min_decode_fps} queue={max_queue_len} sent_cap={auto_fps}"
+                    ));
+                }
                 log::info!("Set fps to {}", auto_fps);
                 self.last_auto_fps = Some(auto_fps);
+                for thread in self.video_threads.values_mut() {
+                    if thread.fps_control.recovering {
+                        thread.fps_control.idle_counter = 0;
+                    }
+                }
             }
         }
         // send refresh
@@ -1730,9 +2044,26 @@ impl<T: InvokeUiSession> Remote<T> {
         if let Ok(msg_in) = Message::parse_from_bytes(&data) {
             match msg_in.union {
                 Some(message::Union::VideoFrame(vf)) => {
+                    #[cfg(all(windows, feature = "flutter"))]
+                    if crate::video_timing::testing() {
+                        use video_frame::Union::{H264s, H265s};
+                        let pts = match &vf.union {
+                            Some(H264s(f) | H265s(f)) => f.frames.first().map(|p| p.pts),
+                            _ => None,
+                        };
+                        if let Some((gap, source, mouse)) = self.pauses.frame(vf.display as usize, Instant::now(), pts) {
+                            crate::video_timing::metric(format_args!(
+                                "video_pause gap_ms={gap} source_gap_ms={source:?} mouse_age_ms={mouse:?}"
+                            ));
+                        }
+                    }
                     if !self.first_frame {
                         self.first_frame = true;
                         log::info!("Received first video frame");
+                        #[cfg(all(windows, feature = "flutter"))]
+                        if self.is_connected && self.handler.is_default() && vf.union.is_some() {
+                            self.report_lan_return(true).await;
+                        }
                         self.handler.close_success();
                         self.handler.adapt_size();
                         self.send_toggle_virtual_display_msg(peer).await;
@@ -1747,19 +2078,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     let Some(thread) = self.video_threads.get_mut(&display) else {
                         return true;
                     };
-                    if Self::contains_key_frame(&vf) {
-                        thread
-                            .video_sender
-                            .send(MediaData::VideoFrame(Box::new(vf)))
-                            .ok();
-                    } else {
-                        let video_queue = thread.video_queue.read().unwrap();
-                        if video_queue.force_push(vf).is_some() {
-                            drop(video_queue);
-                            self.handler.refresh_video(display as _);
-                        } else {
-                            thread.video_sender.send(MediaData::VideoQueue).ok();
-                        }
+                    if !thread.enqueue(vf, self.last_record_state) {
+                        self.handler.refresh_video(display as _);
                     }
                 }
                 Some(message::Union::Hash(hash)) => {
@@ -2307,6 +2627,19 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::AudioFormat(f)) => {
                         self.audio_sender.send(MediaData::AudioFormat(f)).ok();
                     }
+                    #[cfg(all(windows, feature = "flutter"))]
+                    Some(misc::Union::ExplorerDrop(r)) => {
+                        let mut lc = self.handler.lc.write().unwrap();
+                        if r.reply && r.paths.len() <= 64
+                            && r.paths.iter().map(String::len).sum::<usize>() <= 100_000
+                            && matches!(&lc.explorer_query, Some((id, selection, _))
+                                if *id == r.request_id && *selection == r.selection)
+                        {
+                            if let Some((_, _, tx)) = lc.explorer_query.take() {
+                                let _ = tx.send(r.paths);
+                            }
+                        }
+                    }
                     Some(misc::Union::ChatMessage(c)) => {
                         self.handler.new_message(c.text);
                     }
@@ -2394,6 +2727,11 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::CloseReason(c)) => {
                         log::info!("Received CloseReason from the controlled side: {c:?}");
                         self.sent_close_reason = true; // The controlled end will close, no need to send close reason
+                        #[cfg(all(windows, feature = "flutter"))]
+                        if c == "Closed manually by the peer" && self.lan_switch.take().is_some() {
+                            self.handler.lan_switch_result(true);
+                            return false;
+                        }
                         self.handler.msgbox("error", "Connection Error", &c, "");
                         return false;
                     }
@@ -2516,6 +2854,20 @@ impl<T: InvokeUiSession> Remote<T> {
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {
+                    #[cfg(all(windows, feature = "perf-diagnostics"))]
+                    let mut t = t;
+                    #[cfg(all(windows, feature = "perf-diagnostics"))]
+                    if !t.from_client {
+                        if let Some(report) = &mut self.performance {
+                            report.network(t.last_delay as u32, t.target_bitrate as u32);
+                            report.reply(&mut t);
+                        }
+                    }
+                    if !t.from_client && crate::video_timing::testing() {
+                        crate::video_timing::metric(format_args!(
+                            "network delay_ms={} target_kbps={}", t.last_delay, t.target_bitrate
+                        ));
+                    }
                     self.handler.handle_test_delay(t, peer).await;
                 }
                 Some(message::Union::AudioFrame(frame)) => {
@@ -2942,17 +3294,18 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     fn new_video_thread(&mut self, display: usize) {
-        let video_queue = Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE)));
+        let video_queue = Arc::new(RwLock::new(client::PendingVideo::default()));
         let (video_sender, video_receiver) = std::sync::mpsc::channel::<MediaData>();
         let decode_fps = Arc::new(RwLock::new(None));
-        let frame_count = Arc::new(RwLock::new(0));
+        let frame_stats = Arc::new(RwLock::new(FrameStats::default()));
         let discard_queue = Arc::new(RwLock::new(false));
         let video_thread = VideoThread {
             video_queue: video_queue.clone(),
             video_sender,
             decode_fps: decode_fps.clone(),
-            frame_count: frame_count.clone(),
+            frame_stats: frame_stats.clone(),
             fps_control: Default::default(),
+            overflow_at: None,
             discard_queue: discard_queue.clone(),
         };
         let handler = self.handler.ui_handler.clone();
@@ -2967,8 +3320,9 @@ impl<T: InvokeUiSession> Remote<T> {
             move |display: usize,
                   data: &mut scrap::ImageRgb,
                   _texture: *mut c_void,
-                  pixelbuffer: bool| {
-                *frame_count.write().unwrap() += 1;
+                  pixelbuffer: bool,
+                  decode_elapsed: Duration| {
+                frame_stats.write().unwrap().record(decode_elapsed);
                 if pixelbuffer {
                     handler.on_rgba(display, data);
                 } else {
@@ -3189,27 +3543,287 @@ impl RemoveJob {
     }
 }
 
+fn feedback_due(elapsed_ms: u128) -> bool {
+    elapsed_ms >= if cfg!(windows) { 950 } else { 1000 }
+}
+
 #[derive(Debug, Default)]
 struct FpsControl {
     refresh_times: usize,
     last_refresh_instant: Option<Instant>,
     idle_counter: usize,
+    clear_samples: u8,
+    clean_ticks: u8,
+    recovering: bool,
     inactive_counter: usize,
 }
 
+#[derive(Default)]
+struct FrameStats {
+    count: u32,
+    decode: Duration,
+}
+
+impl FrameStats {
+    fn record(&mut self, elapsed: Duration) {
+        self.count += 1;
+        self.decode += elapsed;
+    }
+
+    fn mean_decode_us(&self) -> Option<u64> {
+        self.decode.checked_div(self.count).map(|d| d.as_micros() as u64)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn decode_interval_counts_only_new_frames() {
+    let mut stats = FrameStats::default();
+    stats.record(Duration::from_micros(7300));
+    stats.record(Duration::from_micros(8700));
+    assert_eq!(std::mem::take(&mut stats).mean_decode_us(), Some(8000));
+    assert_eq!(stats.mean_decode_us(), None);
+}
+
+// Compare intervals only. Sender PTS and local monotonic time have different origins.
+#[cfg(all(windows, feature = "flutter"))]
+#[derive(Default)]
+struct VideoPauses {
+    last_mouse: Option<Instant>,
+    frames: HashMap<usize, (Instant, Option<i64>)>,
+}
+
+#[cfg(all(windows, feature = "flutter"))]
+impl VideoPauses {
+    fn frame(&mut self, display: usize, now: Instant, pts: Option<i64>)
+        -> Option<(u128, Option<i64>, Option<u128>)>
+    {
+        let (last, prev) = self.frames.insert(display, (now, pts))?;
+        let gap = now.duration_since(last).as_millis();
+        if gap < 250 { return None; }
+        let source = pts.zip(prev).and_then(|(b, a)| (a >= 0 && b > a).then(|| b - a));
+        Some((gap, source, self.last_mouse.map(|t| now.duration_since(t).as_millis())))
+    }
+}
+
+#[cfg(all(test, windows, feature = "flutter"))]
+#[test]
+fn video_pause_distinguishes_screens_and_clock_resets() {
+    let mut p = VideoPauses::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    assert_eq!(p.frame(0, start, Some(100)), None);
+    assert_eq!(p.frame(0, at(249), Some(349)), None);
+    assert_eq!(p.frame(1, at(270), Some(1)), None);
+    assert_eq!(p.frame(0, at(499), Some(10)), Some((250, None, None)));
+    p.last_mouse = Some(at(2800));
+    assert_eq!(p.frame(0, at(3127), Some(2636)), Some((2628, Some(2626), Some(327))));
+}
+
 struct VideoThread {
-    video_queue: Arc<RwLock<ArrayQueue<VideoFrame>>>,
+    video_queue: Arc<RwLock<client::PendingVideo>>,
     video_sender: MediaSender,
     decode_fps: Arc<RwLock<Option<usize>>>,
-    frame_count: Arc<RwLock<usize>>,
+    frame_stats: Arc<RwLock<FrameStats>>,
     discard_queue: Arc<RwLock<bool>>,
     fps_control: FpsControl,
+    overflow_at: Option<Instant>,
+}
+
+impl VideoThread {
+    fn enqueue(&mut self, vf: VideoFrame, recording: bool) -> bool {
+        use video_frame::Union::*;
+        let packets = match &vf.union {
+            Some(Vp8s(f) | Vp9s(f) | Av1s(f) | H264s(f) | H265s(f)) => f.frames.as_slice(),
+            _ => &[],
+        };
+        let independent = packets.first().is_some_and(|f| f.key && !f.data.is_empty());
+        if independent {
+            self.overflow_at = None;
+        } else if let Some(last) = self.overflow_at {
+            // Once a delta is lost, later deltas are unsafe until a fresh reference.
+            // Retry at most once a second if the refresh was itself lost.
+            if last.elapsed() >= Duration::from_secs(1) {
+                self.overflow_at = Some(Instant::now());
+                return false;
+            }
+            return true;
+        }
+        #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+        let enqueued = Some(std::time::Instant::now());
+        #[cfg(not(all(windows, feature = "hwcodec", feature = "flutter")))]
+        let enqueued = crate::video_timing::start();
+        let event = if packets.iter().any(|frame| frame.key) {
+            // A mixed packet can start with a delta that still needs the old reference.
+            if !recording && independent {
+                self.video_queue.write().unwrap().skip_to_keyframe();
+            }
+            MediaData::VideoFrame(Box::new((vf, enqueued)))
+        } else {
+            if !self.video_queue.write().unwrap().push((vf, enqueued), recording) {
+                self.overflow_at = Some(Instant::now());
+                return false;
+            }
+            MediaData::VideoQueue
+        };
+        self.video_sender.send(event).ok();
+        true
+    }
 }
 
 impl Drop for VideoThread {
     fn drop(&mut self) {
         // since channels are buffered, messages sent before the disconnect will still be properly received.
         *self.discard_queue.write().unwrap() = true;
+    }
+}
+
+#[cfg(test)]
+mod video_backlog_tests {
+    use super::*;
+
+    fn frame(id: i32, keys: &[bool]) -> VideoFrame {
+        let mut vf = VideoFrame::new();
+        vf.display = id;
+        let mut packets = EncodedVideoFrames::new();
+        for &key in keys {
+            packets.frames.push(EncodedVideoFrame {
+                key,
+                data: vec![1].into(),
+                ..Default::default()
+            });
+        }
+        vf.set_vp9s(packets);
+        vf
+    }
+
+    pub(super) fn fixture() -> (VideoThread, std::sync::mpsc::Receiver<MediaData>) {
+        let (video_sender, rx) = std::sync::mpsc::channel();
+        (VideoThread {
+            video_sender,
+            video_queue: Default::default(),
+            decode_fps: Default::default(),
+            frame_stats: Default::default(),
+            discard_queue: Default::default(),
+            fps_control: Default::default(),
+            overflow_at: None,
+        }, rx)
+    }
+
+    fn drain(thread: &VideoThread, rx: &std::sync::mpsc::Receiver<MediaData>) -> Vec<i32> {
+        rx.try_iter().filter_map(|event| match event {
+            MediaData::VideoFrame(f) => Some(f.0.display),
+            MediaData::VideoQueue => thread.video_queue.write().unwrap().pop().map(|f| f.0.display),
+            MediaData::Reset => Some(-1),
+            _ => unreachable!(),
+        }).collect()
+    }
+
+    #[test]
+    #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+    fn dense_delta_burst_catches_up_early_but_keeps_presenting() {
+        let ms = Duration::from_millis;
+        for gap in [8, 17, 25] {
+            let mut q = client::PendingVideo::default();
+            let at = std::time::Instant::now();
+            for i in 0..2 {
+                assert!(q.push((frame(i, &[false]), Some(at + ms(i as u64 * gap))), false));
+            }
+            assert!(!q.catch_up(ms(31), ms(1)));
+            assert_eq!(q.catch_up(ms(32), ms(10)), gap <= 17);
+            assert!(!q.catch_up(ms(32), ms(24)));
+            q.pop();
+            assert!(!q.catch_up(ms(90), ms(5)));
+        }
+    }
+
+    #[test]
+    #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+    fn high_rate_backlog_keeps_references_and_presentation_deadline() {
+        let ms = Duration::from_millis;
+        let at = std::time::Instant::now();
+        for gap in [8, 11, 12, 17, 25] {
+            let mut q = client::PendingVideo::default();
+            for i in 0..3 {
+                assert!(q.push((frame(i, &[false]), Some(at + ms(i as u64 * gap))), false));
+            }
+            assert!(!q.catch_up(ms(19), ms(1)));
+            assert_eq!(q.catch_up(ms(20), ms(15)), gap <= 11);
+            assert!(!q.catch_up(ms(20), ms(16)));
+            assert_eq!(q.pop().unwrap().0.display, 0);
+            assert!(!q.catch_up(ms(20), ms(1)));
+            assert!(q.push((frame(3, &[false]), Some(at + ms(3 * gap))), true));
+            assert!(!q.catch_up(ms(200), ms(1)));
+        }
+    }
+
+    #[test]
+    #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+    fn catch_up_preserves_tail_recording_and_cadence() {
+        let mut q = client::PendingVideo::default();
+        let ms = Duration::from_millis;
+        assert!(!q.catch_up(ms(200), ms(1)));
+        for id in 0..3 { assert!(q.push((frame(id, &[false]), None), false)); }
+        assert!(!q.catch_up(ms(59), ms(5)));
+        assert!(!q.catch_up(ms(90), ms(40)));
+        assert!(q.catch_up(ms(60), ms(39)));
+        assert_eq!(q.pop().unwrap().0.display, 0);
+        assert!(q.catch_up(ms(110), ms(20)));
+        assert_eq!(q.pop().unwrap().0.display, 1);
+        assert!(!q.catch_up(ms(110), ms(20)));
+        assert!(q.push((frame(3, &[false]), None), true));
+        assert!(!q.catch_up(ms(200), ms(1)));
+        assert_eq!(q.pop().unwrap().0.display, 2);
+        assert_eq!(q.pop().unwrap().0.display, 3);
+    }
+
+    #[test]
+    #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+    fn pressure_survives_drain_but_excludes_tail_and_recording() {
+        for recording in [true, false] {
+            let mut q = client::PendingVideo::default();
+            let old = std::time::Instant::now() - Duration::from_millis(45);
+            for id in 0..5 { assert!(q.push((frame(id, &[false]), Some(old)), recording)); }
+            while q.pop().is_some() {}
+            assert_eq!(q.delayed_frames, if recording { 0 } else { 3 });
+        }
+    }
+
+    #[test]
+    fn new_reference_skips_backlog_without_stealing_later_frames() {
+        let (mut thread, rx) = fixture();
+        for id in 0..30 {
+            assert!(thread.enqueue(frame(id, &[false]), false));
+        }
+        thread.video_sender.send(MediaData::Reset).unwrap();
+        assert!(thread.enqueue(frame(30, &[true]), false));
+        assert!(thread.enqueue(frame(31, &[false]), false));
+        assert_eq!(drain(&thread, &rx), [-1, 30, 31]);
+    }
+
+    #[test]
+    fn preserve_recorded_deltas_and_mixed_packets() {
+        for recording in [false, true] {
+            let (mut thread, rx) = fixture();
+            thread.enqueue(frame(1, &[false]), recording);
+            thread.enqueue(frame(2, &[false]), recording);
+            let keys: &[bool] = if recording { &[true] } else { &[false, true] };
+            thread.enqueue(frame(3, keys), false);
+            assert_eq!(drain(&thread, &rx), [1, 2, 3]);
+        }
+    }
+
+    #[test]
+    fn overflow_requests_one_refresh_and_resumes_at_keyframe() {
+        let (mut thread, rx) = fixture();
+        for id in 0..client::VIDEO_QUEUE_SIZE {
+            assert!(thread.enqueue(frame(id as _, &[false]), false));
+        }
+        assert!(!thread.enqueue(frame(120, &[false]), false));
+        assert!(thread.enqueue(frame(121, &[false]), false));
+        assert!(thread.enqueue(frame(122, &[true]), false));
+        assert!(thread.enqueue(frame(123, &[false]), false));
+        assert_eq!(drain(&thread, &rx), [122, 123]);
     }
 }
 
@@ -3259,6 +3873,37 @@ mod tests {
         Data::Message(msg)
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn mouse_bursts_keep_order_and_yield_at_control_boundaries() {
+        let (mut remote, mut peer, mut far) = remote_and_peer().await;
+        remote.is_connected = true;
+        let mut expected = Vec::new();
+        for x in 0..10 {
+            let mut msg = Message::new();
+            if x == 6 {
+                msg.set_key_event(KeyEvent::new());
+                remote.sender.send(Data::Message(msg.clone())).unwrap();
+            } else {
+                msg.set_mouse_event(MouseEvent { x, ..Default::default() });
+                remote.sender.send(Data::QueuedMouse(msg.clone(), None)).unwrap();
+            }
+            expected.push(msg);
+        }
+        while !remote.receiver.is_empty() {
+            let before = remote.receiver.len();
+            let event = remote.receiver.try_recv().unwrap();
+            assert!(remote.handle_msg_from_ui(event, &mut peer).await);
+            let after = remote.receiver.len();
+            assert!((1..=4).contains(&(before - after)));
+            if before > 3 { assert!(after >= 3); }
+        }
+        for msg in expected {
+            let bytes = timeout(1000, far.next()).await.unwrap().unwrap().unwrap();
+            assert_eq!(Message::parse_from_bytes(&bytes).unwrap(), msg);
+        }
+    }
+
     // A clipboard queued before this round's login stays here; what the login itself sends
     // through the same queue does not.
     #[tokio::test]
@@ -3282,18 +3927,165 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stalled_decoder_does_not_block_outgoing_pointer_or_key_events() {
+        let (mut remote, mut peer, mut far) = remote_and_peer().await;
+        remote.is_connected = true;
+        let (mut thread, _paused_decoder) = super::video_backlog_tests::fixture();
+        for _ in 0..client::VIDEO_QUEUE_SIZE {
+            assert!(thread.enqueue(VideoFrame::new(), false));
+        }
+        remote.video_threads.insert(0, thread);
+        let mut pointer = Message::new();
+        pointer.set_mouse_event(MouseEvent::new());
+        let mut key = Message::new();
+        key.set_key_event(KeyEvent::new());
+        for msg in [pointer, key] {
+            assert!(remote.handle_msg_from_ui(Data::Message(msg.clone()), &mut peer).await);
+            let bytes = timeout(1000, far.next()).await.unwrap().unwrap().unwrap();
+            assert_eq!(Message::parse_from_bytes(&bytes).unwrap(), msg);
+        }
+        assert_eq!(remote.video_threads[&0].video_queue.read().unwrap().len(), client::VIDEO_QUEUE_SIZE);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn direct_fps_recovers_only_after_two_active_clear_samples() {
+        let (mut remote, mut peer, mut far) = remote_and_peer().await;
+        let (thread, _rx) = super::video_backlog_tests::fixture();
+        *thread.decode_fps.write().unwrap() = Some(55);
+        remote.video_threads.insert(0, thread);
+        remote.last_auto_fps = Some(19);
+        *remote.handler.lc.read().unwrap().custom_fps.lock().unwrap() = Some(45);
+        remote.fps_control(true, HashMap::from([(0, 19)]), &mut peer).await;
+        assert!(!arrives(&mut far).await);
+        remote.fps_control(true, HashMap::from([(0, 19)]), &mut peer).await;
+        let bytes = timeout(1000, far.next()).await.unwrap().unwrap().unwrap();
+        assert_eq!(Message::parse_from_bytes(&bytes).unwrap().misc().option().custom_fps, 45);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn feedback_accepts_timer_jitter_but_not_catch_up_ticks() {
+        let mut last = 0;
+        let mut samples = vec![];
+        for now in [0, 999, 2000, 2999, 4000, 4001, 4999, 6000] {
+            if feedback_due(now - last) {
+                samples.push(now);
+                last = now;
+            }
+        }
+        assert_eq!(samples, [999, 2000, 2999, 4000, 4999, 6000]);
+    }
+
+    #[tokio::test]
+    #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+    async fn isolated_drain_and_repeat_follow_125540_trace() {
+        for codec in [CodecFormat::H264, CodecFormat::H265] {
+            let (mut remote, mut peer, _far) = remote_and_peer().await;
+            let (thread, _rx) = super::video_backlog_tests::fixture();
+            remote.video_threads.insert(0, thread);
+            remote.video_format = codec;
+            remote.last_auto_fps = Some(120);
+            remote.test_fps = Some(120);
+            for (delayed, fps, expected) in [
+                (0, 116, 120), (0, 111, 120), (0, 91, 120), (6, 106, 120),
+                (3, 106, 96), (0, 96, 96), (0, 94, 108), (0, 105, 120),
+                (0, 116, 120), (7, 116, 96),
+            ] {
+                let t = &remote.video_threads[&0];
+                *t.decode_fps.write().unwrap() = Some(157);
+                t.video_queue.write().unwrap().delayed_frames = delayed;
+                remote.fps_control(true, HashMap::from([(0, fps)]), &mut peer).await;
+                assert_eq!(remote.last_auto_fps, Some(expected), "fps={fps}, delayed={delayed}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+    async fn sustained_hardware_recovery_respects_capacity_and_new_stalls() {
+        for codec in [CodecFormat::H264, CodecFormat::H265] {
+            let (mut remote, mut peer, _far) = remote_and_peer().await;
+            let (thread, _rx) = super::video_backlog_tests::fixture();
+            remote.video_threads.insert(0, thread);
+            remote.video_format = codec;
+            remote.last_auto_fps = Some(106);
+            remote.test_fps = Some(120);
+            for (delayed, fps, capacity, expected) in [
+                (10, 89, 113, 84), (0, 82, 109, 84), (0, 82, 109, 90),
+                (0, 88, 111, 96), (1, 95, 150, 96), (0, 95, 150, 96),
+                (0, 0, 150, 96), (0, 96, 150, 96), (0, 95, 145, 102),
+                (0, 101, 114, 102), (0, 102, 145, 108), (0, 107, 145, 114),
+                (0, 113, 150, 120), (3, 119, 150, 96),
+            ] {
+                let thread = &remote.video_threads[&0];
+                *thread.decode_fps.write().unwrap() = Some(capacity);
+                thread.video_queue.write().unwrap().delayed_frames = delayed;
+                remote.fps_control(true, HashMap::from([(0, fps)]), &mut peer).await;
+                assert_eq!(remote.last_auto_fps, Some(expected), "fps={fps}, delayed={delayed}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+    async fn drained_burst_brakes_then_recovers_in_steps() {
+        let (mut remote, mut peer, _far) = remote_and_peer().await;
+        let (thread, _rx) = super::video_backlog_tests::fixture();
+        *thread.decode_fps.write().unwrap() = Some(150);
+        remote.video_threads.insert(0, thread);
+        remote.last_auto_fps = Some(120);
+        remote.test_fps = Some(120);
+        for (delayed, fps, expected) in [(3, 90, 96), (0, 0, 96), (0, 90, 96),
+            (0, 90, 102), (0, 90, 102), (0, 90, 108), (4, 80, 86),
+            (0, 80, 86), (0, 80, 92), (0, 90, 92), (0, 90, 98), (0, 95, 98), (0, 95, 104),
+            (0, 95, 104), (0, 95, 110), (0, 95, 110), (0, 95, 116), (0, 95, 116), (0, 95, 120)] {
+            remote.video_threads[&0].video_queue.write().unwrap().delayed_frames = delayed;
+            remote.fps_control(true, HashMap::from([(0, fps)]), &mut peer).await;
+            assert_eq!(remote.last_auto_fps, Some(expected));
+        }
+        remote.test_fps = Some(60);
+        remote.last_auto_fps = None;
+        remote.video_threads[&0].video_queue.write().unwrap().delayed_frames = 10;
+        remote.fps_control(true, HashMap::from([(0, 50)]), &mut peer).await;
+        assert_eq!(remote.last_auto_fps, Some(60));
+        assert!(!remote.video_threads[&0].fps_control.recovering);
+    }
+
+    #[tokio::test]
+    #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
+    async fn software_burst_can_brake_below_sixty_then_recover() {
+        for codec in [CodecFormat::VP8, CodecFormat::VP9, CodecFormat::AV1] {
+            let (mut remote, mut peer, _far) = remote_and_peer().await;
+            let (thread, _rx) = super::video_backlog_tests::fixture();
+            *thread.decode_fps.write().unwrap() = Some(100);
+            remote.video_threads.insert(0, thread);
+            remote.video_format = codec;
+            remote.last_auto_fps = Some(60);
+            remote.test_fps = Some(60);
+            for (delayed, fps, expected) in [(0, 0, 60), (2, 45, 48), (0, 0, 48),
+                (0, 45, 48), (0, 45, 51), (4, 40, 40), (3, 35, 32), (3, 32, 30)] {
+                remote.video_threads[&0].video_queue.write().unwrap().delayed_frames = delayed;
+                remote.fps_control(true, HashMap::from([(0, fps)]), &mut peer).await;
+                assert_eq!(remote.last_auto_fps, Some(expected));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn manual_fps_update_allows_the_same_automatic_limit_again() {
         let (mut remote, mut peer, mut far) = remote_and_peer().await;
         let (video_sender, _video_receiver) = std::sync::mpsc::channel();
         remote.video_threads.insert(
             0,
             VideoThread {
-                video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
+                video_queue: Arc::new(RwLock::new(client::PendingVideo::default())),
                 video_sender,
                 decode_fps: Arc::new(RwLock::new(Some(23))),
-                frame_count: Default::default(),
+                frame_stats: Default::default(),
                 discard_queue: Default::default(),
                 fps_control: Default::default(),
+                overflow_at: None,
             },
         );
 

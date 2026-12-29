@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/peer_card.dart';
+import 'package:flutter_hbb/models/state_model.dart';
+import 'package:stage1_settings_ui/stage1_window_ui.dart'
+    show Stage1DeviceArt, Stage1QuickConnect;
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/connection_page.dart';
@@ -80,6 +84,98 @@ void main() {
   });
   tearDownAll(() {
     isTest = originalIsTest;
+  });
+
+  testWidgets('phone quick connect keeps the action visible when typing',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(() {
+      tester.view.resetViewInsets();
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    var pressed = false;
+    await tester.pumpWidget(MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: const TextScaler.linear(1.5)),
+        child: child!,
+      ),
+      home: Scaffold(
+        appBar: AppBar(),
+        body: SizedBox(
+          width: 288,
+          child: Stage1QuickConnect(
+            mobile: true,
+            home: true,
+            title: 'Quick connect',
+            hint: 'Remote ID',
+            input: const TextField(),
+            actions: FilledButton(
+              onPressed: () => pressed = true,
+              child: const Text('Connect'),
+            ),
+          ),
+        ),
+      ),
+    ));
+    expect(find.text('Quick connect'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '123456789');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    await tester.pumpAndSettle();
+    expect(find.text('Quick connect'), findsNothing);
+    expect(tester.getBottomLeft(find.byType(FilledButton)).dy,
+        lessThanOrEqualTo(360));
+    await tester.tap(find.text('Connect'));
+    expect(pressed, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'phone devices keep artwork, identity and menu in both orientations',
+      (tester) async {
+    final mobile = isMobile;
+    final portrait = stateGlobal.isPortrait.value;
+    final layout = peerCardUiType.value;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      isMobile = mobile;
+      stateGlobal.isPortrait.value = portrait;
+      peerCardUiType.value = layout;
+    });
+    isMobile = true;
+    final peer = Peer.fromJson({
+      'id': '123456789',
+      'alias': 'Workstation',
+      'platform': 'Windows',
+      'hostname': 'studio',
+    });
+    for (final height in [null, 140.0, 42.0, 45.0]) {
+      stateGlobal.isPortrait.value = height == null;
+      peerCardUiType.value = height == 42
+          ? PeerUiType.tile
+          : height == 45
+              ? PeerUiType.list
+              : PeerUiType.grid;
+      await tester.pumpWidget(MaterialApp(
+        theme: height == null ? MyTheme.lightTheme : MyTheme.darkTheme,
+        home: ChangeNotifierProvider.value(
+          value: gFFI.peerTabModel,
+          child: Scaffold(
+              body: SizedBox(
+            width: height == null ? 288 : 220,
+            height: height,
+            child: RecentPeerCard(peer: peer),
+          )),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(Stage1DeviceArt), findsOneWidget);
+      expect(find.text('Workstation'), findsOneWidget);
+      expect(find.byIcon(Icons.more_vert), findsOneWidget);
+    }
   });
 
   for (final brightness in Brightness.values) {

@@ -8,6 +8,8 @@ import 'package:provider/provider.dart';
 
 import '../../consts.dart';
 import '../../desktop/widgets/stage1_home_style.dart';
+import '../../desktop/widgets/stage1_session_ui.dart';
+import '../../desktop/widgets/stage1_toolbar_style.dart';
 import '../../desktop/widgets/tabbar_widget.dart';
 import '../../models/chat_model.dart';
 import '../../models/model.dart';
@@ -193,6 +195,41 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
 }
 
 /// floating buttons of back/home/recent actions for android
+class DesktopMobileActionsBar extends StatelessWidget {
+  const DesktopMobileActionsBar({
+    super.key, required this.scale, this.onBackPressed, this.onHomePressed,
+    this.onRecentPressed, this.onHidePressed,
+  });
+
+  final double scale;
+  final VoidCallback? onBackPressed, onHomePressed, onRecentPressed, onHidePressed;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget action(IconData icon, String name, VoidCallback? callback) =>
+        Tooltip(
+          message: translate(name),
+          child: SizedBox.square(
+            dimension: 34 * scale,
+            child: TextButton(
+              style: Stage1ToolbarStyle.button(context),
+              onPressed: callback,
+              child: Icon(icon, size: 18 * scale),
+            ),
+          ),
+        );
+    return Stage1ToolbarSurface(
+      child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+        action(Icons.arrow_back_rounded, 'Back', onBackPressed),
+        action(Icons.home_outlined, 'Home', onHomePressed),
+        action(Icons.more_horiz_rounded, 'Apps', onRecentPressed),
+        const Stage1ToolbarDivider(axis: Axis.horizontal),
+        action(Icons.expand_more, 'Hide Toolbar', onHidePressed),
+      ]),
+    );
+  }
+}
+
 class DraggableMobileActions extends StatelessWidget {
   DraggableMobileActions(
       {this.onBackPressed,
@@ -220,6 +257,19 @@ class DraggableMobileActions extends StatelessWidget {
         width: scale * width,
         height: scale * height,
         builder: (_, onPanUpdate) {
+          if (isWindows && !isWeb && !bind.isIncomingOnly() &&
+              !bind.isOutgoingOnly() && !bind.isCustomClient()) {
+            return GestureDetector(
+              onPanUpdate: onPanUpdate,
+              child: DesktopMobileActionsBar(
+                scale: scale,
+                onBackPressed: onBackPressed,
+                onHomePressed: onHomePressed,
+                onRecentPressed: onRecentPressed,
+                onHidePressed: onHidePressed,
+              ),
+            );
+          }
           return GestureDetector(
               onPanUpdate: onPanUpdate,
               child: Card(
@@ -581,6 +631,61 @@ class IOSDraggableState extends State<IOSDraggable> {
   }
 }
 
+// Keep the monitor outside the remote gesture region. A local drag must
+// never become a remote mouse movement.
+class MobileSessionMonitor extends StatelessWidget {
+  const MobileSessionMonitor({super.key, required this.ffi, this.inset = 0});
+  final FFI ffi;
+  final double inset;
+
+  @override
+  Widget build(BuildContext context) => Positioned.fill(
+    left: 8 + inset, right: 8 + inset, top: 8, bottom: 8,
+    child: Stage1SessionQualityMonitor(
+      model: ffi.qualityMonitorModel,
+      movable: true,
+      touch: true,
+      onHide: () async {
+        final id = ffi.sessionId;
+        await bind.sessionToggleOption(sessionId: id, value: 'show-quality-monitor');
+        if (context.mounted && id == ffi.sessionId) {
+          await ffi.qualityMonitorModel.checkShowQualityMonitor(id);
+        }
+      },
+    ),
+  );
+}
+
+class _MobileMonitor extends StatefulWidget {
+  const _MobileMonitor(this.summary, this.details);
+  final String summary;
+  final Widget details;
+  @override
+  State<_MobileMonitor> createState() => _MobileMonitorState();
+}
+
+class _MobileMonitorState extends State<_MobileMonitor> {
+  bool expanded = false;
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width.clamp(0, 246).toDouble() * .9,
+      maxHeight: MediaQuery.sizeOf(context).height * .55),
+    child: Material(color:const Color(0xe61b1e27), borderRadius: BorderRadius.circular(14),
+      clipBehavior:Clip.antiAlias,
+      child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        InkWell(onTap:()=>setState(()=>expanded = !expanded),
+          child: ConstrainedBox(constraints:const BoxConstraints(minHeight:48),
+            child:Padding(padding:const EdgeInsets.symmetric(horizontal:10),
+              child:Row(mainAxisSize: MainAxisSize.min,children:[
+                const Icon(Icons.speed_rounded,color:Color(0xff9ea6ff),size:18),
+                const SizedBox(width:6),
+                Flexible(child:Text(widget.summary, style:const TextStyle(color:Colors.white,fontSize:13))),
+                Icon(expanded ? Icons.expand_less : Icons.expand_more,color:Colors.white,size:20)
+              ])))),
+        if(expanded) widget.details,
+      ]))));
+}
+
 class QualityMonitor extends StatelessWidget {
   final QualityMonitorModel qualityMonitorModel;
   QualityMonitor(this.qualityMonitorModel);
@@ -608,9 +713,9 @@ class QualityMonitor extends StatelessWidget {
   Widget build(BuildContext context) => ChangeNotifierProvider.value(
       value: qualityMonitorModel,
       child: Consumer<QualityMonitorModel>(
-          builder: (context, qualityMonitorModel, child) => qualityMonitorModel
-                  .show
-              ? Container(
+          builder: (context, qualityMonitorModel, child) {
+            if (!qualityMonitorModel.show) return const SizedBox.shrink();
+            final details = Container(
                   constraints: BoxConstraints(maxWidth: 200),
                   padding: const EdgeInsets.all(8),
                   color: MyTheme.canvasColor.withAlpha(150),
@@ -638,8 +743,12 @@ class QualityMonitor extends StatelessWidget {
                             qualityMonitorModel.webrtcTransport!),
                     ],
                   ),
-                )
-              : const SizedBox.shrink()));
+                );
+            if (!isMobile) return details;
+            final data = qualityMonitorModel.data;
+            final delay = (data.delay ?? '').isEmpty ? '–' : '${data.delay} ms';
+            return _MobileMonitor('${data.fps ?? '–'} FPS · $delay', details);
+          }));
 }
 
 class BlockableOverlayState extends OverlayKeyState {

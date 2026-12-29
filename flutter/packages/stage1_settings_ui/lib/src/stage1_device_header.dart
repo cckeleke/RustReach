@@ -31,7 +31,6 @@ class Stage1DevicePage extends StatelessWidget {
     final zh = translate('Connect') == '连接';
     final size = MediaQuery.sizeOf(context);
     final short = size.width <= 1100 || size.height <= 780;
-    final dark = Theme.of(context).brightness == Brightness.dark;
     final heading = Text(
         switch (section) {
           Stage1Section.recent => zh ? '最近连接' : translate('Recent sessions'),
@@ -41,30 +40,16 @@ class Stage1DevicePage extends StatelessWidget {
         key: const ValueKey('stage1-device-heading'),
         maxLines: shell ? 1 : null,
         overflow: shell ? TextOverflow.ellipsis : null,
-        style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-            fontWeight: shell ? FontWeight.w700 : FontWeight.w600,
-            color: !shell
-                ? null
-                : dark
-                    ? const Color(0xfff2f4ff)
-                    : const Color(0xff191f35),
-            fontSize: shell ? 26 : null,
-            height: shell ? 36 / 26 : null,
-            letterSpacing: shell ? -.5 : null));
+        style: shell
+            ? Stage1HomeStyle.heading(context)
+            : Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600));
     final surface = Stage1HomeSurface(
       child: Column(
         children: [
           Expanded(
             child: Padding(
               padding: shell
-                  ? EdgeInsets.symmetric(
-                              horizontal: size.width <= 720
-                                  ? 15
-                                  : (size.width * .0265)
-                                      .clamp(21.0, 38.0)
-                                      .toDouble())
-                          .copyWith(top: short ? 20 : 26) +
-                      const EdgeInsets.only(left: 1)
+                  ? Stage1HomeStyle.pageInsets(context)
                   : const EdgeInsets.fromLTRB(20, 20, 8, 0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -119,10 +104,10 @@ class Stage1SearchHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final line = dark ? const Color(0xff373e50) : const Color(0xffe2e6ef);
-    final sub = dark ? const Color(0xffbdc6d7) : const Color(0xff626d83);
+    final line = Stage1HomeStyle.line(context);
+    final sub = Stage1HomeStyle.secondaryText(context);
     final faint = dark ? const Color(0xffa6aec4) : const Color(0xff788398);
-    final hover = dark ? const Color(0x18a5b4ef) : const Color(0x178395c1);
+    final hover = Stage1HomeStyle.hover(context);
 
     final width = MediaQuery.sizeOf(context).width;
     final shortcut =
@@ -336,7 +321,7 @@ class _ViewButtonState extends State<_ViewButton> {
           offset: Offset(0, _pressed && !reduce ? 1 : 0),
           child: AnimatedContainer(
             duration: reduce ? Duration.zero : Stage1HomeStyle.interaction,
-            curve: Curves.ease,
+            curve: Stage1HomeStyle.curve,
             width: 31,
             height: 28,
             decoration: BoxDecoration(
@@ -358,7 +343,7 @@ class _ViewButtonState extends State<_ViewButton> {
               type: MaterialType.transparency,
               child: InkWell(
                 borderRadius: radius,
-                focusColor: accent.withOpacity(.18),
+                focusColor: Stage1HomeStyle.focus(context),
                 hoverColor: Colors.transparent,
                 highlightColor: Colors.transparent,
                 splashFactory: NoSplash.splashFactory,

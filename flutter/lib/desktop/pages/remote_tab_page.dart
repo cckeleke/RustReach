@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -22,6 +23,8 @@ import 'package:bot_toast/bot_toast.dart';
 
 import '../../common/widgets/dialog.dart';
 import '../../models/platform_model.dart';
+import '../../utils/builtin_plugin.dart';
+import '../../utils/session_mini_window.dart';
 
 class _MenuTheme {
   static const Color blueColor = MyTheme.button;
@@ -114,6 +117,22 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   @override
   void initState() {
     super.initState();
+    if (isWindows && !isWeb) {
+      refreshSessionPlugins();
+      const drops = MethodChannel('rustreach/explorer');
+      drops.setMethodCallHandler((call) async {
+        if (!mounted || call.method != 'drop') return;
+        final state = tabController.state.value;
+        if (state.tabs.isEmpty || state.selected < 0 || state.selected >= state.tabs.length) return;
+        final page = state.selectedTabInfo.page;
+        if (page is! RemotePage) return;
+        final args = call.arguments as List;
+        final scale = MediaQuery.of(context).devicePixelRatio;
+        page.dropFiles(Offset(args[0] / scale, args[1] / scale),
+            (args[2] as List).cast<String>());
+      });
+      unawaited(drops.invokeMethod<void>('enable').catchError((_) {}));
+    }
 
     if (!_isScreenRectSet) {
       Future.delayed(Duration.zero, () {
@@ -483,6 +502,23 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     } else if (call.method == "onDestroy") {
       tabController.clear();
     } else if (call.method == kWindowActionRebuild) {
+      if (isWindows && !isWeb) {
+        refreshSessionPlugins();
+        if (!sessionMiniEnabled && sessionMiniWindow.temporaryFrame) {
+          try {
+            final window = WindowController.fromWindowId(windowId());
+            if (stateGlobal.fullscreen.isTrue) {
+              await window.setFullscreen(false);
+              stateGlobal.setFullscreen(false, procWnd: false);
+            }
+            await sessionMiniWindow.restore(window);
+          } catch (_) {
+            showToast(translate('Connect') == '连接'
+                ? '小窗未能还原，请在会话选项中重试。'
+                : 'Could not restore the window. Retry in Control Actions.');
+          }
+        }
+      }
       reloadCurrentWindow();
     } else if (call.method == kWindowEventActiveSession) {
       final jumpOk = tabController.jumpToByKey(call.arguments);

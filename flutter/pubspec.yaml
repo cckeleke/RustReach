@@ -29,6 +29,7 @@ dependencies:
   flutter_localizations:
     sdk: flutter
 
+  archive: 3.6.1
   ffi: ^2.1.0
   path_provider: ^2.1.1
   provider: ^6.0.5
@@ -122,6 +123,7 @@ dependencies:
   vector_math: ^2.1.4
 
 dev_dependencies:
+  cross_file: 0.3.4+2
   icons_launcher: ^2.0.4
   flutter_test:
     sdk: flutter

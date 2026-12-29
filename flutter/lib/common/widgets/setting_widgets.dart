@@ -13,6 +13,9 @@ customImageQualityWidget(
     required Function(double)? setFps,
     required bool showFps,
     required bool showMoreQuality}) {
+  if (initQuality >= 1 && initQuality < kMinQuality) {
+    initQuality = kMinQuality;
+  }
   if (initQuality < kMinQuality ||
       initQuality > (showMoreQuality ? kMaxMoreQuality : kMaxQuality)) {
     initQuality = kDefaultQuality;
@@ -54,14 +57,11 @@ customImageQualityWidget(
                   value: qualityValue.value,
                   min: kMinQuality,
                   max: moreQualityChecked.value ? kMaxMoreQuality : kMaxQuality,
-                  divisions: moreQualityChecked.value
-                      ? ((kMaxMoreQuality - kMinQuality) / 10).round()
-                      : ((kMaxQuality - kMinQuality) / 5).round(),
                   onChanged: setQuality == null
                       ? null
                       : (double value) async {
-                          qualityValue.value = value;
-                          debouncerQuality.value = value;
+                          qualityValue.value = value.roundToDouble();
+                          debouncerQuality.value = qualityValue.value;
                         },
                 ),
               ),
@@ -120,12 +120,11 @@ customImageQualityWidget(
                     value: fpsValue.value,
                     min: kMinFps,
                     max: kMaxFps,
-                    divisions: ((kMaxFps - kMinFps) / 5).round(),
                     onChanged: setFps == null
                         ? null
                         : (double value) async {
-                            fpsValue.value = value;
-                            debouncerFps.value = value;
+                            fpsValue.value = (value / 5).round() * 5.0;
+                            debouncerFps.value = fpsValue.value;
                           },
                   ),
                 ),

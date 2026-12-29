@@ -1,0 +1,282 @@
+diff --git a/examples/webrtc.rs b/examples/webrtc.rs
+index 2c993ca..b0aac96 100644
+--- a/examples/webrtc.rs
++++ b/examples/webrtc.rs
+@@ -3,10 +3,10 @@ extern crate hbb_common;
+ #[cfg(feature = "webrtc")]
+ use hbb_common::webrtc::WebRTCStream;
+ 
+-use std::io::Write;
+ use anyhow::Result;
+ use bytes::Bytes;
+ use clap::{Arg, Command};
++use std::io::Write;
+ use tokio::time::Duration;
+ 
+ #[cfg(not(feature = "webrtc"))]
+diff --git a/src/config.rs b/src/config.rs
+index 3a84920..800d46e 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -569,7 +569,10 @@ impl Config2 {
+     pub fn get_trusted_device_stores() -> crate::ResultType<(String, String)> {
+         let _lock = CONFIG2.read().unwrap();
+         let config: Self = try_load_path(Self::file())?;
+-        Ok((config.trusted_devices_v2()?.to_owned(), config.trusted_devices))
++        Ok((
++            config.trusted_devices_v2()?.to_owned(),
++            config.trusted_devices,
++        ))
+     }
+ 
+     pub fn has_trusted_devices_v2() -> crate::ResultType<bool> {
+@@ -2132,8 +2135,8 @@ impl PeerConfig {
+         D: de::Deserializer<'de>,
+     {
+         let v: Vec<i32> = de::Deserialize::deserialize(deserializer)?;
+-        if v.len() == 1 && v[0] >= 10 && v[0] <= 0xFFF {
+-            Ok(v)
++        if v.len() == 1 && v[0] >= 1 && v[0] <= 0xFFF {
++            Ok(vec![v[0].max(5)])
+         } else {
+             Ok(Self::default_custom_image_quality())
+         }
+@@ -2524,9 +2527,7 @@ impl UserDefaultConfig {
+             keys::OPTION_VIEW_STYLE => self.get_string(key, "adaptive", vec!["original"]),
+             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+             keys::OPTION_VIEW_STYLE => self.get_string(key, "original", vec!["adaptive"]),
+-            keys::OPTION_KEYBOARD_MODE => {
+-                self.get_string(key, "map", vec!["legacy", "translate"])
+-            }
++            keys::OPTION_KEYBOARD_MODE => self.get_string(key, "map", vec!["legacy", "translate"]),
+             keys::OPTION_SCROLL_STYLE => {
+                 self.get_string(key, "scrollauto", vec!["scrolledge", "scrollbar"])
+             }
+@@ -2536,7 +2537,12 @@ impl UserDefaultConfig {
+             keys::OPTION_CODEC_PREFERENCE => {
+                 self.get_string(key, "auto", vec!["vp8", "vp9", "av1", "h264", "h265"])
+             }
+-            keys::OPTION_CUSTOM_IMAGE_QUALITY => self.get_num_string(key, 50.0, 10.0, 0xFFF as f64),
++            keys::OPTION_CUSTOM_IMAGE_QUALITY => {
++                match self.get_after(key).and_then(|s| s.parse::<f64>().ok()) {
++                    Some(v) if (1.0..=0xFFF as f64).contains(&v) => v.max(5.0).to_string(),
++                    _ => "50".to_owned(),
++                }
++            }
+             keys::OPTION_CUSTOM_FPS => self.get_num_string(key, 30.0, 5.0, 120.0),
+             keys::OPTION_ENABLE_FILE_COPY_PASTE => self.get_string(key, "Y", vec!["", "N"]),
+             keys::OPTION_EDGE_SCROLL_EDGE_THICKNESS => self.get_num_string(key, 100, 20, 150),
+@@ -3760,6 +3766,11 @@ mod tests {
+     fn test_peer_config_deserialize() {
+         let _guard = CONFIG_STATE_TEST_LOCK.lock().unwrap();
+         let default_peer_config = toml::from_str::<PeerConfig>("").unwrap();
++        for quality in [1, 5, 9, 10, 2000] {
++            let saved = format!("custom_image_quality = [{quality}]");
++            let restored = toml::from_str::<PeerConfig>(&saved).unwrap();
++            assert_eq!(restored.custom_image_quality, vec![quality.max(5)]);
++        }
+         // test custom_resolution
+         {
+             let wrong_type_str = r#"
+diff --git a/src/lib.rs b/src/lib.rs
+index 5039545..9944c77 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -58,9 +58,9 @@ pub use flexi_logger;
+ pub mod log_throttle;
+ pub mod rx_probe;
+ pub mod stream;
+-pub mod websocket;
+ #[cfg(feature = "webrtc")]
+ pub mod webrtc;
++pub mod websocket;
+ #[cfg(any(target_os = "android", target_os = "ios"))]
+ pub use rustls_platform_verifier;
+ pub use stream::Stream;
+@@ -68,9 +68,9 @@ pub use whoami;
+ pub mod tls;
+ pub mod verifier;
+ pub use async_recursion;
++pub use libloading;
+ #[cfg(target_os = "linux")]
+ pub use users;
+-pub use libloading;
+ #[cfg(target_os = "linux")]
+ pub use x11;
+ 
+diff --git a/src/stream.rs b/src/stream.rs
+index 126d08a..9c35288 100644
+--- a/src/stream.rs
++++ b/src/stream.rs
+@@ -1,6 +1,6 @@
+-use crate::{bail, tcp, websocket, ResultType};
+ #[cfg(feature = "webrtc")]
+ use crate::webrtc;
++use crate::{bail, tcp, websocket, ResultType};
+ use sodiumoxide::crypto::secretbox::Key;
+ use std::net::SocketAddr;
+ use tokio::net::TcpStream;
+diff --git a/src/tcp.rs b/src/tcp.rs
+index 25ed666..6238daa 100644
+--- a/src/tcp.rs
++++ b/src/tcp.rs
+@@ -1,4 +1,4 @@
+-use crate::{bail, bytes_codec::BytesCodec, ResultType, config::Socks5Server, proxy::Proxy};
++use crate::{bail, bytes_codec::BytesCodec, config::Socks5Server, proxy::Proxy, ResultType};
+ use anyhow::Context as AnyhowCtx;
+ use bytes::{BufMut, Bytes, BytesMut};
+ use futures::{SinkExt, StreamExt};
+@@ -97,7 +97,10 @@ impl DerefMut for DynTcpStream {
+     }
+ }
+ 
+-pub(crate) fn new_socket(addr: std::net::SocketAddr, reuse: bool) -> Result<TcpSocket, std::io::Error> {
++pub(crate) fn new_socket(
++    addr: std::net::SocketAddr,
++    reuse: bool,
++) -> Result<TcpSocket, std::io::Error> {
+     let socket = match addr {
+         std::net::SocketAddr::V4(..) => TcpSocket::new_v4()?,
+         std::net::SocketAddr::V6(..) => TcpSocket::new_v6()?,
+diff --git a/src/udp.rs b/src/udp.rs
+index bda2cf6..0dade5a 100644
+--- a/src/udp.rs
++++ b/src/udp.rs
+@@ -32,14 +32,29 @@ mod send_recovery_tests {
+         });
+         let invalid_destination: SocketAddr = "[::1]:9".parse().unwrap();
+         assert!(sender.send(&response, invalid_destination).await.is_err());
+-        sender.send(&response, receiver.local_addr().unwrap()).await.unwrap();
++        sender
++            .send(&response, receiver.local_addr().unwrap())
++            .await
++            .unwrap();
+         let mut bytes = [0; 64];
+-        let (length, source) = crate::timeout(1000, receiver.recv_from(&mut bytes)).await.unwrap().unwrap();
++        let (length, source) = crate::timeout(1000, receiver.recv_from(&mut bytes))
++            .await
++            .unwrap()
++            .unwrap();
+         assert_eq!(&bytes[..length], response.write_to_bytes().unwrap());
+         assert_eq!(Some(source), original_address);
+-        assert!(sender.send_raw(b"bad destination", invalid_destination).await.is_err());
+-        sender.send_raw(b"next datagram", receiver.local_addr().unwrap()).await.unwrap();
+-        let (length, source) = crate::timeout(1000, receiver.recv_from(&mut bytes)).await.unwrap().unwrap();
++        assert!(sender
++            .send_raw(b"bad destination", invalid_destination)
++            .await
++            .is_err());
++        sender
++            .send_raw(b"next datagram", receiver.local_addr().unwrap())
++            .await
++            .unwrap();
++        let (length, source) = crate::timeout(1000, receiver.recv_from(&mut bytes))
++            .await
++            .unwrap()
++            .unwrap();
+         assert_eq!(&bytes[..length], b"next datagram");
+         assert_eq!(Some(source), original_address);
+     }
+diff --git a/src/webrtc.rs b/src/webrtc.rs
+index f33f914..8685e42 100644
+--- a/src/webrtc.rs
++++ b/src/webrtc.rs
+@@ -377,9 +377,7 @@ impl WebRTCStream {
+     ) -> Vec<String> {
+         let keys: Vec<String> = sessions
+             .iter()
+-            .filter_map(|(key, session)| {
+-                Arc::ptr_eq(&session.pc, pc).then(|| key.clone())
+-            })
++            .filter_map(|(key, session)| Arc::ptr_eq(&session.pc, pc).then(|| key.clone()))
+             .collect();
+         for key in &keys {
+             sessions.remove(key);
+@@ -821,10 +819,9 @@ impl WebRTCStream {
+                         // By pc identity, not by re-deriving the key: a duplicate offer shares
+                         // the key with the live winner, and this must not evict that one.
+                         let mut sessions_lock = SESSIONS.lock().await;
+-                        for key in Self::remove_sessions_for_peer(
+-                            &mut sessions_lock,
+-                            &pc_for_close2,
+-                        ) {
++                        for key in
++                            Self::remove_sessions_for_peer(&mut sessions_lock, &pc_for_close2)
++                        {
+                             log::debug!("WebRTC session removed key: {}", key);
+                         }
+                     }
+@@ -990,7 +987,10 @@ impl WebRTCStream {
+     /// Candidates are the only part of a local description that grows. Stripping them makes the
+     /// size a property of the value rather than of when it was taken, so it cannot drift with
+     /// gathering however this is later refactored.
+-    fn trickle_endpoint(local_desc: &RTCSessionDescription, relay_only: bool) -> ResultType<String> {
++    fn trickle_endpoint(
++        local_desc: &RTCSessionDescription,
++        relay_only: bool,
++    ) -> ResultType<String> {
+         let mut sdp = String::with_capacity(local_desc.sdp.len());
+         for line in local_desc.sdp.lines() {
+             // `end-of-candidates` would tell the remote agent to stop waiting for the trickle.
+@@ -1760,7 +1760,10 @@ mod tests {
+ 
+         let endpoint = WebRTCStream::trickle_endpoint(&gathered, false).unwrap();
+         let json = WebRTCStream::get_remote_offer(&endpoint).unwrap();
+-        assert!(!json.contains("a=candidate:"), "candidate survived the split");
++        assert!(
++            !json.contains("a=candidate:"),
++            "candidate survived the split"
++        );
+         assert!(
+             !json.contains("a=end-of-candidates"),
+             "end-of-candidates would stop the remote agent waiting for the trickle"
+@@ -2301,7 +2304,10 @@ IHR5cCBzcmZseCByYWRkciAwLjAuMC4wIHJwb3J0IDY0MDA4XHJcbmE9ZW5kLW9mLWNhbmRpZGF0ZXNc
+         let flag = AtomicBool::new(false);
+ 
+         WebRTCStream::note_health(&flag, RTCPeerConnectionState::Disconnected);
+-        assert!(flag.load(Ordering::SeqCst), "Disconnected must raise the hint");
++        assert!(
++            flag.load(Ordering::SeqCst),
++            "Disconnected must raise the hint"
++        );
+ 
+         WebRTCStream::note_health(&flag, RTCPeerConnectionState::Connected);
+         assert!(!flag.load(Ordering::SeqCst), "Connected must clear it");
+@@ -2405,7 +2411,11 @@ IHR5cCBzcmZseCByYWRkciAwLjAuMC4wIHJwb3J0IDY0MDA4XHJcbmE9ZW5kLW9mLWNhbmRpZGF0ZXNc
+ 
+             offerer.send_raw(vec![0xCDu8; 8 * 1024]).await.unwrap();
+             let got = answerer.next().await.unwrap().unwrap();
+-            assert_eq!(got.len(), 8 * 1024, "a message under the bound still arrives");
++            assert_eq!(
++                got.len(),
++                8 * 1024,
++                "a message under the bound still arrives"
++            );
+ 
+             offerer.send_raw(vec![0xCDu8; 200_000]).await.unwrap();
+             match timeout(Duration::from_secs(10), answerer.next()).await {
+@@ -2446,7 +2456,11 @@ IHR5cCBzcmZseCByYWRkciAwLjAuMC4wIHJwb3J0IDY0MDA4XHJcbmE9ZW5kLW9mLWNhbmRpZGF0ZXNc
+                 .expect("answerer.next() hung after the bound was lifted")
+                 .unwrap()
+                 .unwrap();
+-            assert_eq!(got.len(), 200_000, "lifting the bound lets a large message through again");
++            assert_eq!(
++                got.len(),
++                200_000,
++                "lifting the bound lets a large message through again"
++            );
+ 
+             offerer.close().await;
+             answerer.close().await;
+@@ -2641,7 +2655,10 @@ IHR5cCBzcmZseCByYWRkciAwLjAuMC4wIHJwb3J0IDY0MDA4XHJcbmE9ZW5kLW9mLWNhbmRpZGF0ZXNc
+                 Ok(Err(_)) => {}
+             }
+         }
+-        assert!(cancelled, "new() never lost the race with its own cancellation");
++        assert!(
++            cancelled,
++            "new() never lost the race with its own cancellation"
++        );
+         // Let the detached setup task finish (and insert its session) before sampling, or the
+         // first sample is taken before the leak has formed and every later one intersects to
+         // nothing.

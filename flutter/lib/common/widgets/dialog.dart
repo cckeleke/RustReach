@@ -20,6 +20,7 @@ import '../../common.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import 'address_book.dart';
+import 'lan_connection.dart';
 
 void clientClose(SessionID sessionId, FFI ffi) async {
   if (allowAskForNoteAtEndOfConnection(ffi, true)) {
@@ -71,7 +72,7 @@ class RegexValidationRule extends ValidationRule {
 }
 
 bool get _useStage1SecurityDialogs =>
-    isWindows &&
+    (isWindows || isMobile) &&
     !isWeb &&
     !kUseCompatibleUiMode &&
     !bind.isIncomingOnly() &&
@@ -908,7 +909,7 @@ class _PasswordWidgetState extends State<PasswordWidget> {
         icon: Icon(
             // Based on passwordVisible state choose the icon
             _passwordVisible ? Icons.visibility : Icons.visibility_off,
-            color: MyTheme.lightTheme.primaryColor),
+            color: isDesktop && !isWeb ? Theme.of(context).colorScheme.primary : MyTheme.lightTheme.primaryColor),
         onPressed: () {
           // Update the state i.e. toggle the state of passwordVisible variable
           setState(() {
@@ -925,16 +926,17 @@ class _PasswordWidgetState extends State<PasswordWidget> {
 }
 
 void wrongPasswordDialog(SessionID sessionId,
-    OverlayDialogManager dialogManager, type, title, text) {
+    OverlayDialogManager dialogManager, type, title, text,
+    {VoidCallback? onAbort}) {
   dialogManager.dismissAll();
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      (onAbort ?? closeConnection)();
     }
 
     submit() {
-      enterPasswordDialog(sessionId, dialogManager);
+      enterPasswordDialog(sessionId, dialogManager, onAbort: onAbort);
     }
 
     return CustomAlertDialog(
@@ -957,10 +959,12 @@ void wrongPasswordDialog(SessionID sessionId,
 }
 
 void enterPasswordDialog(
-    SessionID sessionId, OverlayDialogManager dialogManager) async {
+    SessionID sessionId, OverlayDialogManager dialogManager,
+    {VoidCallback? onAbort}) async {
   await _connectDialog(
     sessionId,
     dialogManager,
+    onAbort: onAbort,
     passwordController: TextEditingController(),
   );
 }
@@ -993,6 +997,7 @@ void enterUserLoginAndPasswordDialog(SessionID sessionId,
 _connectDialog(
   SessionID sessionId,
   OverlayDialogManager dialogManager, {
+  VoidCallback? onAbort,
   TextEditingController? osUsernameController,
   TextEditingController? osPasswordController,
   TextEditingController? passwordController,
@@ -1017,7 +1022,7 @@ _connectDialog(
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      (onAbort ?? closeConnection)();
     }
 
     submit() {
@@ -1049,7 +1054,7 @@ _connectDialog(
             dialogManager);
       } else {
         dialogManager.showLoading(translate('Logging in...'),
-            onCancel: closeConnection);
+            onCancel: onAbort ?? closeConnection);
       }
     }
 
@@ -1149,8 +1154,8 @@ _connectDialog(
       title: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.password_rounded, color: MyTheme.accent),
-          (isWindows && !isWeb && !bind.isIncomingOnly() && !bind.isOutgoingOnly() && !bind.isCustomClient())
+          Icon(Icons.password_rounded, color: isDesktop && !isWeb ? Theme.of(context).colorScheme.primary : MyTheme.accent),
+          ((isWindows || isMobile) && !isWeb && !bind.isIncomingOnly() && !bind.isOutgoingOnly() && !bind.isCustomClient())
               ? Flexible(child: Text(translate('Password Required')).paddingOnly(left: 10))
               : Text(translate('Password Required')).paddingOnly(left: 10),
         ],
@@ -1435,7 +1440,7 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
 
     return CustomAlertDialog(
       title: null,
-      content: isWindows &&
+      content: (isWindows || isMobile) &&
               !isWeb &&
               (connType == ConnType.defaultConn ||
                   connType == ConnType.fileTransfer) &&
@@ -1530,7 +1535,7 @@ showSetOSPassword(
       title: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.password_rounded, color: MyTheme.accent),
+          Icon(Icons.password_rounded, color: isDesktop && !isWeb ? Theme.of(context).colorScheme.primary : MyTheme.accent),
           Text(translate('OS Password')).paddingOnly(left: 10),
         ],
       ),
@@ -1864,11 +1869,73 @@ Future<bool?> _showConnEndAuditDialogCloseCanceled({
   });
 }
 
+Future<bool> canRequestSwitchSides() async {
+  if (!isWindows || isWeb) return true;
+  final zh = translate('Connect') == '连接';
+  String status;
+  try {
+    status = await bind.mainGetCommon(key: 'switch-receiver-status');
+  } catch (_) {
+    status = 'unavailable';
+  }
+  if (status == 'ready') return true;
+  showToast(status == 'stopped'
+      ? (zh ? '请先在首页恢复接收，当前连接已保留。'
+          : 'Resume receiving on the home page first. Session kept open.')
+      : (zh ? '后台未响应，请检查是否打开了多个版本。当前连接已保留。'
+          : 'Check for other running versions. Session kept open.'));
+  return false;
+}
+
+final _lanSwitchGate = LanSwitchGate();
+
 void showConfirmSwitchSidesDialog(
     SessionID sessionId, String id, OverlayDialogManager dialogManager) async {
+  if (isWindows && !isWeb && isLanSwitchTarget(id)) {
+    final zh = translate('Connect') == '连接';
+    try {
+      await _lanSwitchGate.request(sessionId, canRequestSwitchSides, () async {
+        if (!lanSwitchReceiverReady(
+            bind.mainGetOptionSync(key: kOptionDirectServer),
+            bind.mainGetOptionSync(key: kOptionDirectAccessPort))) {
+          showToast(zh ? '反转需要本机开启直接 IP 访问并使用默认端口 21118。当前连接已保留。'
+              : 'Direct IP access on port 21118 is required. Session kept open.');
+          return;
+        }
+        await bind.sessionSwitchSides(sessionId: sessionId);
+        showToast(zh ? '请在来访窗口核对权限。局域网直连未加密，仅在可信网络同意。'
+            : 'Review permissions in the incoming request. Only accept on a trusted LAN. Direct IP is unencrypted.');
+      });
+    } catch (_) {
+      showToast(zh ? '未能发起反转，当前连接已保留。' : 'Could not switch sides. Session kept open.');
+    }
+    return;
+  }
+  final zh = translate('Connect') == '连接';
+  var checking = false;
+  var cancelled = false;
   dialogManager.show((setState, close, context) {
+    void cancel() {
+      cancelled = true;
+      close();
+    }
     submit() async {
-      await bind.sessionSwitchSides(sessionId: sessionId);
+      if (checking) return;
+      checking = true;
+      final ready = await canRequestSwitchSides();
+      if (!ready || cancelled || !context.mounted) {
+        checking = false;
+        return;
+      }
+      try {
+        await bind.sessionSwitchSides(sessionId: sessionId);
+      } catch (_) {
+        checking = false;
+        if (context.mounted) {
+          showToast(zh ? '未能发起反转，请重试。' : 'Could not switch sides. Try again.');
+        }
+        return;
+      }
       closeConnection(id: id);
     }
 
@@ -1876,11 +1943,11 @@ void showConfirmSwitchSidesDialog(
       content: msgboxContent('info', 'Switch Sides',
           'Please confirm if you want to share your desktop?'),
       actions: [
-        dialogButton('Cancel', onPressed: close, isOutline: true),
+        dialogButton('Cancel', onPressed: cancel, isOutline: true),
         dialogButton('OK', onPressed: submit),
       ],
       onSubmit: submit,
-      onCancel: close,
+      onCancel: cancel,
     );
   });
 }
@@ -1898,7 +1965,6 @@ Future<SessionImageQuality> loadSessionImageQuality(
   double initQuality = kDefaultQuality;
   double initFps = kDefaultFps;
   bool qualitySet = false;
-  bool fpsSet = false;
 
   bool? direct;
   try {
@@ -1911,25 +1977,16 @@ Future<SessionImageQuality> loadSessionImageQuality(
       restricted || versionCmp(ffi.ffiModel.pi.version, '1.2.2') < 0;
 
   Future<void> setCustomValues({double? quality, double? fps}) async {
-    debugPrint("setCustomValues quality:$quality, fps:$fps");
-    if (quality != null) {
+    if (ffi.closed) return;
+    // An explicit Custom selection applies its saved bitrate only. Moving
+    // either slider must never send the stored value of the other slider.
+    if (quality != null || (fps == null && !qualitySet)) {
       qualitySet = true;
       await bind.sessionSetCustomImageQuality(
-          sessionId: sessionId, value: quality.toInt());
+          sessionId: sessionId, value: (quality ?? initQuality).toInt());
     }
-    if (fps != null) {
-      fpsSet = true;
+    if (fps != null && !hideFps) {
       await bind.sessionSetCustomFps(sessionId: sessionId, fps: fps.toInt());
-    }
-    if (!qualitySet) {
-      qualitySet = true;
-      await bind.sessionSetCustomImageQuality(
-          sessionId: sessionId, value: initQuality.toInt());
-    }
-    if (!hideFps && !fpsSet) {
-      fpsSet = true;
-      await bind.sessionSetCustomFps(
-          sessionId: sessionId, fps: initFps.toInt());
     }
   }
 
@@ -1938,6 +1995,9 @@ Future<SessionImageQuality> loadSessionImageQuality(
   initQuality = quality != null && quality.isNotEmpty
       ? quality[0].toDouble()
       : kDefaultQuality;
+  if (initQuality >= 1 && initQuality < kMinQuality) {
+    initQuality = kMinQuality;
+  }
   if (initQuality < kMinQuality ||
       initQuality > (!hideMoreQuality ? kMaxMoreQuality : kMaxQuality)) {
     initQuality = kDefaultQuality;
@@ -2290,7 +2350,7 @@ void renameDialog(
       title: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.edit_rounded, color: MyTheme.accent),
+          Icon(Icons.edit_rounded, color: isDesktop && !isWeb ? Theme.of(context).colorScheme.primary : MyTheme.accent),
           Text(translate('Rename')).paddingOnly(left: 10),
         ],
       ),
@@ -2485,7 +2545,8 @@ void change2fa({Function()? callback}) async {
 }
 
 void enter2FaDialog(
-    SessionID sessionId, OverlayDialogManager dialogManager) async {
+    SessionID sessionId, OverlayDialogManager dialogManager,
+    {VoidCallback? onAbort}) async {
   final controller = TextEditingController();
   final RxBool submitReady = false.obs;
   final RxBool trustThisDevice = false.obs;
@@ -2494,14 +2555,14 @@ void enter2FaDialog(
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      (onAbort ?? closeConnection)();
     }
 
     submit() {
       gFFI.send2FA(sessionId, controller.text.trim(), trustThisDevice.value);
       close();
       dialogManager.showLoading(translate('Logging in...'),
-          onCancel: closeConnection);
+          onCancel: onAbort ?? closeConnection);
     }
 
     late Dialog2FaField codeField;
@@ -2666,7 +2727,7 @@ void addPeersToAbDialog(
       title: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(IconFont.addressBook, color: MyTheme.accent),
+          Icon(IconFont.addressBook, color: isDesktop && !isWeb ? Theme.of(context).colorScheme.primary : MyTheme.accent),
           Text(translate('Add to address book')).paddingOnly(left: 10),
         ],
       ),
@@ -2741,7 +2802,7 @@ void setSharedAbPasswordDialog(String abName, Peer peer) {
       title: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.key, color: MyTheme.accent),
+          Icon(Icons.key, color: isDesktop && !isWeb ? Theme.of(context).colorScheme.primary : MyTheme.accent),
           Text(translate(peer.password.isEmpty
                   ? 'Set shared password'
                   : 'Change Password'))
@@ -2757,7 +2818,7 @@ void setSharedAbPasswordDialog(String abName, Peer peer) {
                 suffixIcon: IconButton(
                   icon: Icon(
                       passwordVisible ? Icons.visibility : Icons.visibility_off,
-                      color: MyTheme.lightTheme.primaryColor),
+                      color: isDesktop && !isWeb ? Theme.of(context).colorScheme.primary : MyTheme.lightTheme.primaryColor),
                   onPressed: () {
                     setState(() {
                       passwordVisible = !passwordVisible;

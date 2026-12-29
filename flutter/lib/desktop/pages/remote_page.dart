@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/gestures.dart' show kPrimaryMouseButton;
+import '../../utils/explorer_drop.dart';
+import '../../models/inline_drop_transfer.dart';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
@@ -20,6 +24,7 @@ import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../utils/image.dart';
+import '../../utils/builtin_plugin.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/stage1_session_ui.dart';
 import '../widgets/kb_layout_type_chooser.dart';
@@ -69,6 +74,13 @@ class RemotePage extends StatefulWidget {
 
   FFI get ffi => (_lastState.value! as _RemotePageState)._ffi;
 
+  void dropFiles(Offset position, List<String> files) {
+    final state = _lastState.value;
+    if (state is _RemotePageState && state.mounted) {
+      state._drop(position, files);
+    }
+  }
+
   void releaseMacOSInputForTabTransfer() {
     if (!isMacOS) return;
     // Release before removing the source tab. Its delayed disposal must not
@@ -93,6 +105,21 @@ class _RemotePageState extends State<RemotePage>
   Timer? _timer;
   String keyboardMode = "legacy";
   bool _isWindowBlur = false;
+  bool _viewerMinimized = false;
+  Future<void> _visibilityUpdate = Future.value();
+
+  void _setViewerMinimized(bool hidden) {
+    if (!isWindows || !mounted || _viewerMinimized == hidden) return;
+    _viewerMinimized = hidden;
+    final id = sessionId;
+    // Keep minimize/restore ordered even if the bridge is busy.
+    _visibilityUpdate = _visibilityUpdate.then((_) async {
+      await bind.sessionSetCommon(
+          sessionId: id, key: 'viewer-minimized', value: hidden ? 'Y' : 'N');
+    }).catchError((Object error) {
+      debugPrint('Failed to update viewer visibility: $error');
+    });
+  }
   // Known macOS remote-input trade-offs (kept simple intentionally):
   // 1. Dialogs rely on FocusNode loss plus middleBlocked, not mirrored dialog
   //    state. Reproduce: activate remote input, open a dialog, then type.
@@ -515,6 +542,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowFocus() {
     super.onWindowFocus();
+    _setViewerMinimized(false);
     // See [onWindowBlur].
     if (isWindows || isMacOS) {
       _isWindowBlur = false;
@@ -565,6 +593,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowRestore() {
     super.onWindowRestore();
+    _setViewerMinimized(false);
     // On windows, we use `onWindowRestore` way to handle window restore from
     // a minimized state.
     if (isWindows) {
@@ -579,6 +608,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowMaximize() {
     super.onWindowMaximize();
+    _setViewerMinimized(false);
     WakelockManager.enable(_uniqueKey);
     // Update pointer lock center when window is maximized
     _updatePointerLockCenterIfNeeded();
@@ -619,6 +649,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowMinimize() {
     super.onWindowMinimize();
+    _setViewerMinimized(true);
     WakelockManager.disable(_uniqueKey);
     if (isMacOS) {
       _macOSFullScreenFocusRecovery.cancel();
@@ -636,6 +667,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowEnterFullScreen() {
     super.onWindowEnterFullScreen();
+    _setViewerMinimized(false);
     if (isMacOS) {
       stateGlobal.setFullscreen(true);
       _queueMacOSKeyboardAfterFullScreen();
@@ -683,6 +715,7 @@ class _RemotePageState extends State<RemotePage>
       // enterOrLeave() is already called previously in _releaseMacOSRemoteInput() for macOS.
       _ffi.inputModel.enterOrLeave(false);
     }
+    _transfer?.cancel();
     DesktopMultiWindow.removeListener(this);
     _ffi.dialogManager.hideMobileActionsOverlay();
     _ffi.imageModel.disposeImage();
@@ -794,6 +827,35 @@ class _RemotePageState extends State<RemotePage>
                         ])
                       : remoteToolbar(context)),
               _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
+              if (isWindows)
+                Positioned(
+                  bottom: 18,
+                  right: 18,
+                  child: Obx(() {
+                    final text = _dropStatus.value;
+                    if (text.isEmpty) return const SizedBox.shrink();
+                    return Material(
+                      color: Theme.of(context).colorScheme.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      elevation: 4,
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 14, right: 6),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(Icons.file_copy_outlined, size: 18,
+                              color: Theme.of(context).colorScheme.primary),
+                          const SizedBox(width: 10),
+                          Text(text),
+                          if (_transfer != null)
+                            IconButton(icon: const Icon(Icons.close, size: 17),
+                                tooltip: translate('Cancel'),
+                                onPressed: () => _transfer?.cancel())
+                          else
+                            const SizedBox(width: 10, height: 44),
+                        ]),
+                      ),
+                    );
+                  }),
+                ),
             ],
           ),
         ],
@@ -919,12 +981,126 @@ class _RemotePageState extends State<RemotePage>
     );
   }
 
+  PointerDownEvent? _exportStart;
+  bool _dropBusy = false;
+  final _dropStatus = ''.obs;
+  InlineDropTransfer? _transfer;
+
+  bool get _canDrop => _dropAllowed && _windowsCanFocusRemoteInput;
+
+  bool get _dropAllowed => mounted && !_ffi.closed &&
+      _ffi.ffiModel.pi.isSet.value && _ffi.ffiModel.pi.features.explorerDrop &&
+      _ffi.ffiModel.keyboard && !_ffi.ffiModel.viewOnly &&
+      !_ffi.inputModel.relativeMouseMode.value &&
+      _ffi.ffiModel.permissions['file'] != false &&
+      bind.sessionGetToggleOptionSync(sessionId: _ffi.sessionId, arg: kOptionEnableFileCopyPaste);
+
+  bool _consumeExport(PointerEvent e) {
+    if (e is PointerDownEvent && e.buttons == kPrimaryMouseButton &&
+        (HardwareKeyboard.instance.isAltPressed || _ffi.inputModel.alt) && _canDrop) {
+      _exportStart = e;
+      showToast('拖到本机资源管理器的文件列表中松手即可复制');
+      return true;
+    }
+    final start = _exportStart;
+    if (start == null || start.pointer != e.pointer) return false;
+    if (e is PointerUpEvent || e is PointerCancelEvent) {
+      _exportStart = null;
+      if (e is PointerUpEvent && (e.position - start.position).distance >= 8) {
+        _drop(start.position, null);
+      }
+    }
+    return true;
+  }
+
+  Future<void> _drop(Offset position, List<String>? localFiles) async {
+    if (_dropBusy) return;
+    if (!_canDrop) {
+      showToast('需要双方支持拖放，并开启文件权限和「${translate('Enable file copy and paste')}」');
+      return;
+    }
+    final point = _ffi.inputModel.handlePointerDevicePos(kPointerEventKindMouse,
+        position.dx, position.dy, false, kMouseEventTypeDefault, moveCanvas: false);
+    if (point == null) return;
+    String? round() => bind.sessionGetCommonSync(
+        sessionId: _ffi.sessionId, key: 'explorer-round', param: '');
+    final started = round();
+    if (started == null || started.isEmpty) return;
+    _dropBusy = true;
+    bool current() => _dropAllowed && started == round();
+    Future<List<String>> lookup(String param) async {
+      final value = await bind.sessionGetCommon(
+          sessionId: _ffi.sessionId, key: 'explorer-drop', param: param)
+          .timeout(const Duration(seconds: 4));
+      return (jsonDecode(value ?? '[]') as List).cast<String>();
+    }
+    try {
+      final outgoing = localFiles != null;
+      final target = outgoing ? null : await lookup('local');
+      if (!current()) return;
+      if (target != null && target.length != 1) {
+        showToast('请松手到本机资源管理器的文件列表区域');
+        return;
+      }
+      final result = await lookup(jsonEncode([point.x.round(), point.y.round(), !outgoing]));
+      if (!current()) return;
+      final native = outgoing && result.length == 3 &&
+          (result.last == 'desktop' || result.last == 'app') &&
+          result[1].length == 36;
+      if (result.isEmpty || (outgoing && !native && result.length != 1)) {
+        showToast(outgoing ? '请拖到桌面、已打开的文件夹或支持接收文件的软件' : '请先选中对方资源管理器中的普通文件');
+        return;
+      }
+      final plan = ExplorerDropPlan(outgoing, localFiles ?? result, target?.single ?? result.first);
+      if (!plan.valid || !await plan.localFilesValid()) {
+        showToast('一次可复制 1 至 64 个普通文件，请检查文件和目录');
+        return;
+      }
+      if (!current()) return;
+      final transfer = InlineDropTransfer(_ffi, widget.forceRelay, current,
+          (text) => _dropStatus.value = text, _blockableOverlayState);
+      _transfer = transfer;
+      final names = await transfer.copy(plan);
+      _transfer = null;
+      if (!current()) return;
+      if (names.isEmpty) {
+        showToast('已跳过重名文件');
+        return;
+      }
+      if (native) {
+        _dropStatus.value = '正在放置文件';
+        final app = result.last == 'app';
+        final completed = await lookup('finish:${jsonEncode([result[1], names])}');
+        if (!current()) return;
+        if (completed.isEmpty || completed.first != 'ok') {
+          showToast(app ? '未能交给软件，请检查 ${plan.directory}' :
+              '未能定位图标，请检查桌面文件或自动排列设置');
+          return;
+        }
+        if (app) {
+          showToast('已向目标软件发送 ${names.length} 个文件');
+          return;
+        }
+      }
+      showToast('已复制 ${names.length} 个文件');
+    } on DropFailure catch (error) {
+      if (mounted) showToast(error.message);
+    } catch (_) {
+      if (mounted) showToast('未能完成拖放，请检查文件连接和目标目录');
+    } finally {
+      _transfer = null;
+      _dropStatus.value = '';
+      _dropBusy = false;
+    }
+  }
+
   Widget _buildRawPointerMouseRegion(
     Widget child,
     PointerEnterEventListener? onEnter,
     PointerExitEventListener? onExit,
   ) {
     return RawPointerMouseRegion(
+      consumePointer: isWindows && !isWeb ? _consumeExport : null,
       onEnter: onEnter,
       onExit: onExit,
       onPointerDown: (event) {
@@ -998,9 +1174,20 @@ class _RemotePageState extends State<RemotePage>
 
     if (!_ffi.canvasModel.cursorEmbedded) {
       paints.add(Obx(() {
-        final showCursor =
-            _showRemoteCursor.value || _ffi.inputModel.relativeMouseMode.value;
-        return showCursor && _remoteCursorMoved.value
+        if (_ffi.inputModel.relativeMouseMode.value) {
+          return Positioned.fill(
+            child: IgnorePointer(
+              child: ClipRect(
+                child: CursorPaint(
+                  id: widget.id,
+                  zoomCursor: _zoomCursor,
+                  useReportedPosition: true,
+                ),
+              ),
+            ),
+          );
+        }
+        return _showRemoteCursor.value && _remoteCursorMoved.value
             ? CursorPaint(id: widget.id, zoomCursor: _zoomCursor)
             : const Offstage();
       }));
@@ -1010,13 +1197,13 @@ class _RemotePageState extends State<RemotePage>
       paints.add(Positioned(
         left: 16,
         right: 16,
-        // Leave room for the top toolbar and its drag handle on short windows.
-        top: 64,
+        top: 16,
         bottom: 16,
         child: Align(
           alignment: Alignment.bottomLeft,
           child: Stage1SessionQualityMonitor(
             model: _ffi.qualityMonitorModel,
+            graphsEnabled: sessionGraphsEnabled,
             movable: true,
             onHide: () async {
               await bind.sessionToggleOption(
@@ -1479,16 +1666,24 @@ class CursorPaint extends StatelessWidget {
   final String id;
   final RxBool zoomCursor;
 
+  final bool useReportedPosition;
+
   const CursorPaint({
     Key? key,
     required this.id,
     required this.zoomCursor,
+    this.useReportedPosition = false,
   }) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
     final m = Provider.of<CursorModel>(context);
     final c = Provider.of<CanvasModel>(context);
+    final position = useReportedPosition
+        ? m.reportedCursorPosition
+        : Offset(m.x, m.y);
+    if (position == null) return const SizedBox.shrink();
+    final image = m.image ?? preDefaultCursor.image;
     double hotx = m.hotx;
     double hoty = m.hoty;
     if (m.image == null) {
@@ -1518,19 +1713,30 @@ class CursorPaint extends StatelessWidget {
       }
     }
 
-    double x = (m.x - hotx) * c.scale + cx;
-    double y = (m.y - hoty) * c.scale + cy;
+    if (useReportedPosition && image == null) {
+      return Stack(children: [
+        Positioned(
+          left: position.dx * c.scale + cx,
+          top: position.dy * c.scale + cy,
+          child: const Icon(Icons.near_me, size: 17, color: Colors.white,
+              shadows: [Shadow(color: Colors.black, blurRadius: 3)]),
+        ),
+      ]);
+    }
+
+    double x = (position.dx - hotx) * c.scale + cx;
+    double y = (position.dy - hoty) * c.scale + cy;
     double scale = 1.0;
     final isViewOriginal = c.viewStyle.style == kRemoteViewStyleOriginal;
     if (zoomCursor.value || isViewOriginal) {
-      x = m.x - hotx + cx / c.scale;
-      y = m.y - hoty + cy / c.scale;
+      x = position.dx - hotx + cx / c.scale;
+      y = position.dy - hoty + cy / c.scale;
       scale = c.scale;
     }
 
     return CustomPaint(
       painter: ImagePainter(
-        image: m.image ?? preDefaultCursor.image,
+        image: image,
         x: x,
         y: y,
         scale: scale,

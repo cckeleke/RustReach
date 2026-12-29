@@ -51,6 +51,22 @@ void main() {
     platformFFI.setBindingForTesting(_Binding());
     await initGlobalFFI();
   });
+  for (final address in ['192.168.1.7', '10.0.0.2:21118']) {
+    testWidgets('direct IP uses the standard approval card: $address', (tester) async {
+      final ffi = FFI(null)..connType = ConnType.defaultConn;
+      await tester.pumpWidget(MaterialApp(navigatorKey: globalKey,
+          theme: address.contains(':') ? MyTheme.darkTheme : MyTheme.lightTheme,
+          home: const Scaffold()));
+      _wait(ffi, address);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text(address), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+      ffi.dialogManager.dismissAll();
+      await tester.pump();
+    });
+  }
   for (final file in [false, true]) {
     testWidgets(
         "waiting on a ${file ? 'file' : 'desktop'} request keeps Cancel and Escape on the current tab",

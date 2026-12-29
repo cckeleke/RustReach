@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'stage1_device_art.dart';
+import 'stage1_home_style.dart';
 
 /// Presentation only: the peer card retains its own gestures, menu and selection.
 class Stage1PeerCard extends StatelessWidget {
@@ -24,6 +25,7 @@ class Stage1PeerCard extends StatelessWidget {
     this.fileLabel = 'Transfer file',
     this.moreLabel = 'More',
     this.onConnect,
+    this.connectionNotice,
     this.onTransfer,
     this.onMore,
     this.note,
@@ -54,6 +56,7 @@ class Stage1PeerCard extends StatelessWidget {
   final String fileLabel;
   final String moreLabel;
   final VoidCallback? onConnect;
+  final Widget? connectionNotice;
   final VoidCallback? onTransfer;
   final ValueChanged<BuildContext>? onMore;
 
@@ -68,7 +71,7 @@ class Stage1PeerCard extends StatelessWidget {
         final dark = Theme.of(context).brightness == Brightness.dark;
         final scale = MediaQuery.textScalerOf(context).scale(13) / 13;
         final height = (35 * scale).clamp(35.0, 50.0).toDouble();
-        final actions = _actions(dark, row, height);
+        final actions = _actions(context, dark, row, height);
         final details = row ? _recent(dark) : _hero(dark, box.maxWidth - 2);
         // Only the device surface handles double-click. During selection every
         // part of the card, including the checkbox, goes to the original handler.
@@ -76,21 +79,23 @@ class Stage1PeerCard extends StatelessWidget {
             ? details
             : ClipRRect(
                 borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(12)),
+                    const BorderRadius.vertical(top: Radius.circular(Stage1HomeStyle.radius - 1)),
                 child: details);
         final body = selecting ? clipped : _body(clipped);
+        final notice = selecting ? null : connectionNotice;
         final content = row
-            ? Row(children: [Expanded(child: body), actions])
-            : Column(children: [Expanded(child: body), actions]);
+            ? Column(children: [
+                Expanded(child: Row(children: [Expanded(child: body), actions])),
+                if (notice != null) notice,
+              ])
+            : Column(children: [Expanded(child: body), if (notice != null) notice, actions]);
         return AnimatedContainer(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 140),
-          curve: Curves.easeOut,
+          duration: Stage1HomeStyle.duration(context),
+          curve: Stage1HomeStyle.curve,
           decoration: BoxDecoration(
             color: dark ? const Color(0xff252932) : Colors.white,
             border: row ? null : Border.all(color: _border(dark)),
-            borderRadius: row ? BorderRadius.zero : BorderRadius.circular(13),
+            borderRadius: row ? BorderRadius.zero : BorderRadius.circular(Stage1HomeStyle.radius),
             boxShadow: row
                 ? null
                 : const [
@@ -127,16 +132,10 @@ class Stage1PeerCard extends StatelessWidget {
 
   Widget _status(bool dark, {bool badge = false}) {
     final color = offline
-        ? (badge ? const Color(0xff626d83) : _muted(dark))
+        ? _muted(dark)
         : online
-            ? (badge
-                ? const Color(0xff047659)
-                : dark
-                    ? const Color(0xff59d7b1)
-                    : const Color(0xff098460))
-            : (dark && !badge
-                ? const Color(0xfffac768)
-                : const Color(0xff956114));
+            ? (dark ? const Color(0xff70e6c1) : const Color(0xff047659))
+            : (dark ? const Color(0xffffd580) : const Color(0xff87550c));
     return FittedBox(
         fit: BoxFit.scaleDown,
         child: Container(
@@ -146,7 +145,7 @@ class Stage1PeerCard extends StatelessWidget {
           decoration: badge
               ? BoxDecoration(
                   color:
-                      dark ? const Color(0xf0ffffff) : const Color(0xa8ffffff),
+                      dark ? const Color(0xd91b1e27) : const Color(0xe6ffffff),
                   borderRadius: BorderRadius.circular(6))
               : null,
           child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -266,7 +265,7 @@ class Stage1PeerCard extends StatelessWidget {
             ])),
       ]));
 
-  Widget _actions(bool dark, bool row, double height) {
+  Widget _actions(BuildContext context, bool dark, bool row, double height) {
     if (selecting) {
       return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -276,7 +275,7 @@ class Stage1PeerCard extends StatelessWidget {
               heightFactor: 1,
               child: action));
     }
-    final accent = dark ? const Color(0xff9ea6ff) : const Color(0xff5359e9);
+    final accent = Stage1HomeStyle.accent(context);
     Widget button(String label, VoidCallback? callback, bool primary) {
       final filled = primary && !row;
       final color = filled
@@ -286,7 +285,7 @@ class Stage1PeerCard extends StatelessWidget {
               : _ink(dark);
       final child = DecoratedBox(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(7),
+            borderRadius: BorderRadius.circular(Stage1HomeStyle.controlRadius),
             boxShadow: filled
                 ? const [
                     BoxShadow(
@@ -301,6 +300,8 @@ class Stage1PeerCard extends StatelessWidget {
               child: TextButton(
                 onPressed: callback,
                 style: TextButton.styleFrom(
+                  animationDuration: Stage1HomeStyle.duration(context),
+                  overlayColor: filled ? color : accent,
                   backgroundColor: filled ? accent : Colors.transparent,
                   foregroundColor: color,
                   minimumSize: Size.zero,
@@ -309,7 +310,7 @@ class Stage1PeerCard extends StatelessWidget {
                   padding: EdgeInsets.symmetric(
                       horizontal: row ? (primary ? 10 : 9) : 6),
                   shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(7)),
+                      borderRadius: BorderRadius.circular(Stage1HomeStyle.controlRadius)),
                   side: filled || (row && !primary)
                       ? BorderSide.none
                       : BorderSide(color: _border(dark)),
@@ -361,7 +362,7 @@ class Stage1PeerCard extends StatelessWidget {
                               builder: (anchor) => IconButton(
                                   tooltip: moreLabel,
                                   padding: EdgeInsets.zero,
-                                  iconSize: 16,
+                                  iconSize: Stage1HomeStyle.iconSize,
                                   onPressed: onMore == null
                                       ? null
                                       : () => onMore!(anchor),
@@ -378,9 +379,7 @@ class Stage1PeerCard extends StatelessWidget {
     final ink = scheme.onSurface;
     final hero =
         Color.alphaBlend(accent.withOpacity(dark ? .12 : .055), scheme.surface);
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 140);
+    final duration = Stage1HomeStyle.duration(context);
 
     Widget line(String text, TextStyle style) => Tooltip(
           message: text,
@@ -391,7 +390,7 @@ class Stage1PeerCard extends StatelessWidget {
 
     return AnimatedContainer(
       duration: duration,
-      curve: Curves.easeOut,
+      curve: Stage1HomeStyle.curve,
       decoration: BoxDecoration(
         color: scheme.surface,
         border: Border.all(color: ink.withOpacity(dark ? .16 : .09)),
@@ -536,7 +535,7 @@ class _ActionIcon extends CustomPainter {
         shape,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.7
+          ..strokeWidth = 1.8
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round
           ..color = color);

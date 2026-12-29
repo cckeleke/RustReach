@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
+import 'package:stage1_settings_ui/stage1_window_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
@@ -67,7 +68,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
     if (_idController.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final lastRemoteId = await bind.mainGetLastRemoteId();
-        if (lastRemoteId != _idController.id) {
+        if (mounted && _idController.text.isEmpty &&
+            lastRemoteId.isNotEmpty) {
           setState(() {
             _idController.id = lastRemoteId;
           });
@@ -80,6 +82,33 @@ class _ConnectionPageState extends State<ConnectionPage> {
   @override
   Widget build(BuildContext context) {
     Provider.of<FfiModel>(context);
+    if (!isWeb) {
+      return SafeArea(
+        top: false,
+        bottom: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: CustomScrollView(
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: [
+                  SliverList.list(children: [
+                    if (!bind.isCustomClient() && isAndroid)
+                      Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
+                    _buildRemoteIDTextField(),
+                  ]),
+                  SliverFillRemaining(
+                    child: PeerTabPage(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return CustomScrollView(
       slivers: [
         SliverList(
@@ -99,7 +128,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Callback for the connect button.
   /// Connects to the selected peer.
   void onConnect() {
-    var id = _idController.id;
+    final id = _idController.id;
+    if (!isWeb && id.trim().isEmpty) return;
     connect(context, id);
   }
 
@@ -120,7 +150,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// UI for software update.
   /// If _updateUrl] is not empty, shows a button to update the software.
   Widget _buildUpdateUI(String updateUrl) {
-    return updateUrl.isEmpty
+    return updateUrl.isEmpty || (isMobile && !bind.isCustomClient())
         ? const SizedBox(height: 0)
         : InkWell(
             onTap: () async {
@@ -138,25 +168,34 @@ class _ConnectionPageState extends State<ConnectionPage> {
             child: Container(
                 alignment: AlignmentDirectional.center,
                 width: double.infinity,
-                color: Colors.pinkAccent,
+                color:
+                    isWeb ? Colors.pinkAccent : Stage1HomeStyle.accent(context),
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 child: Text(translate('Download new version'),
-                    style: const TextStyle(
-                        color: Colors.white, fontWeight: FontWeight.bold))));
+                    style: TextStyle(
+                        color: isWeb
+                            ? Colors.white
+                            : Theme.of(context).colorScheme.onPrimary,
+                        fontWeight: FontWeight.bold))));
   }
 
   /// UI for the remote ID TextField.
   /// Search for a peer and connect to it if the id exists.
   Widget _buildRemoteIDTextField() {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final mobile = !isWeb;
     final w = SizedBox(
-      height: 84,
+      height: mobile ? null : 84,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
-        child: Ink(
-          decoration: BoxDecoration(
-            color: Theme.of(context).cardColor,
-            borderRadius: BorderRadius.all(Radius.circular(13)),
-          ),
+        child: DecoratedBox(
+          decoration: mobile
+              ? Stage1HomeStyle.panel(context)
+              : BoxDecoration(
+                  color: theme.cardColor,
+                  borderRadius: BorderRadius.circular(13),
+                ),
           child: Row(
             children: <Widget>[
               Expanded(
@@ -222,15 +261,15 @@ class _ConnectionPageState extends State<ConnectionPage> {
                       return AutoSizeTextField(
                         controller: fieldTextEditingController,
                         focusNode: fieldFocusNode,
-                        minFontSize: 18,
+                        minFontSize: mobile ? 12 : 18,
                         autocorrect: false,
                         enableSuggestions: false,
                         keyboardType: TextInputType.visiblePassword,
-                        // keyboardType: TextInputType.number,
+                        textInputAction: mobile ? TextInputAction.go : null,
                         onChanged: (String text) {
                           _idController.id = text;
                         },
-                        style: const TextStyle(
+                        style: mobile ? theme.textTheme.titleMedium : const TextStyle(
                           fontFamily: 'WorkSans',
                           fontWeight: FontWeight.bold,
                           fontSize: 30,
@@ -245,7 +284,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
                             fontSize: 16,
                             color: MyTheme.darkGray,
                           ),
-                          labelStyle: const TextStyle(
+                          labelStyle: mobile ? null : const TextStyle(
                             fontWeight: FontWeight.w600,
                             fontSize: 16,
                             letterSpacing: 0.2,
@@ -332,9 +371,12 @@ class _ConnectionPageState extends State<ConnectionPage> {
                             _idController.clear();
                           });
                         },
-                        icon: Icon(Icons.clear, color: MyTheme.darkGray)),
+                        tooltip: mobile ? translate('Clear') : null,
+                        icon: Icon(Icons.clear,
+                            color: mobile ? colors.onSurfaceVariant : MyTheme.darkGray)),
                   )),
-              SizedBox(
+              if (!mobile)
+                SizedBox(
                 width: 60,
                 height: 60,
                 child: IconButton(
@@ -348,12 +390,34 @@ class _ConnectionPageState extends State<ConnectionPage> {
         ),
       ),
     );
-    final child = Column(children: [
-      if (isWebDesktop)
-        getConnectionPageTitle(context, true)
-            .marginOnly(bottom: 10, top: 15, left: 12),
-      w
-    ]);
+    final child = mobile
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Stage1QuickConnect(
+              home: true,
+              mobile: true,
+              title: translate('Connect') == '连接'
+                  ? '快速连接'
+                  : translate('Control Remote Desktop'),
+              hint: translate('id_input_tip'),
+              input: w,
+              actions: Obx(() => FilledButton.icon(
+                    onPressed: _idEmpty.value ? null : onConnect,
+                    style: Stage1HomeStyle.primaryButton(context).copyWith(
+                      minimumSize:
+                          const WidgetStatePropertyAll(Size.fromHeight(48)),
+                    ),
+                    icon: const Icon(Icons.arrow_forward_rounded),
+                    label: Text(translate('Connect')),
+                  )),
+            ),
+          )
+        : Column(children: [
+            if (isWebDesktop)
+              getConnectionPageTitle(context, true)
+                  .marginOnly(bottom: 10, top: 15, left: 12),
+            w,
+          ]);
     return Align(
         alignment: Alignment.topCenter,
         child: Container(constraints: kMobilePageConstraints, child: child));

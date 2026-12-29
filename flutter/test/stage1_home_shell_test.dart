@@ -167,6 +167,7 @@ void main() {
         refreshed = 0,
         edited = 0;
     await tester.pumpWidget(MaterialApp(
+        theme: MyTheme.lightTheme,
         home: Scaffold(
             body: SizedBox(
                 width: 208,
@@ -196,7 +197,11 @@ void main() {
           of: find.byTooltip(label), matching: find.byType(InkWell));
       expect(tester.getSize(ink), Size(22, label == 'Copy' ? 32 : 21));
       expect(tester.widget<InkWell>(ink).splashFactory, NoSplash.splashFactory);
-      expect(tester.widget<InkWell>(ink).borderRadius, BorderRadius.circular(6));
+      final action = tester.widget<InkWell>(ink);
+      expect(action.borderRadius, BorderRadius.circular(8));
+      final theme = Theme.of(tester.element(ink));
+      expect(action.hoverColor, theme.hoverColor);
+      expect(action.focusColor, theme.focusColor);
     }
     await tester.tap(find.byTooltip('Copy'));
     expect(find.text('abcdef'), findsNothing);

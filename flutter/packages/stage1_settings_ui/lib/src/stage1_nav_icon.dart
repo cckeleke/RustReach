@@ -4,7 +4,12 @@ import 'package:flutter_svg/flutter_svg.dart';
 // Flat, layered glyphs shared by Windows navigation and file actions.
 Widget stage1NavIcon(IconData icon, Color fallbackColor, {double? size}) {
   final paths = switch (icon) {
-    Icons.desktop_windows_rounded =>
+    Icons.computer_rounded =>
+      '<rect x="3" y="3" width="18" height="15" rx="2.5" fill="#5964e7"/>'
+          '<path fill="#a5d8ff" d="M5 5h14v11H5z"/>'
+          '<path fill="#7291fa" d="M5 14Q14 12 19 6v10H5z"/>'
+          '<path fill="#899bcd" d="M1 18h22v1q0 2-2 2H3q-2 0-2-2z"/>',
+    Icons.desktop_windows_outlined || Icons.desktop_windows_rounded =>
       '<path fill="#8396cc" d="M10 15h4v5h4v1H6v-1h4z"/>'
           '<rect x="1" y="3" width="22" height="15" rx="3" fill="#5964e7"/>'
           '<rect x="3" y="5" width="18" height="10.5" rx="1.4" fill="#92ccff"/>'

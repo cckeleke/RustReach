@@ -750,12 +750,23 @@ pub fn session_close_terminal(session_id: SessionID, terminal_id: i32) {
 
 pub fn session_peer_option(session_id: SessionID, name: String, value: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        #[cfg(any(windows, target_os = "android"))]
+        if name == "stream-short-edge" {
+            if let Ok(edge) = value.parse() {
+                session.apply_stream_edge(edge, true);
+            }
+            return;
+        }
         session.set_option(name, value);
     }
 }
 
 pub fn session_get_peer_option(session_id: SessionID, name: String) -> String {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        #[cfg(any(windows, target_os = "android"))]
+        if name == "stream-short-edge" {
+            return session.stream_edge.load(Ordering::Relaxed).to_string();
+        }
         return session.get_option(name);
     }
     "".to_string()
@@ -1179,7 +1190,14 @@ pub fn main_get_peer_sync(id: String) -> SyncReturn<String> {
 }
 
 pub fn main_get_lan_peers() -> String {
-    serde_json::to_string(&get_lan_peers()).unwrap_or_default()
+    let peers = get_lan_peers();
+    #[cfg(windows)]
+    let peers: Vec<_> = peers.into_iter().map(|mut peer| {
+        let ips = crate::lan::recent_addresses(&peer["id"], &peer["hostname"]);
+        peer.insert("lan_ipv4", ips);
+        peer
+    }).collect();
+    serde_json::to_string(&peers).unwrap_or_default()
 }
 
 pub fn main_get_connect_status() -> String {
@@ -1290,6 +1308,10 @@ pub fn main_set_local_option(key: String, value: String) {
         for session in sessions::get_sessions() {
             if !is_render_target(&session) {
                 continue;
+            }
+            #[cfg(windows)]
+            if !use_texture_render() && session.stream_edge.load(Ordering::Relaxed) != 0 {
+                session.apply_stream_edge(0, false);
             }
             session.push_event("use_texture_render", &session_event, &[]);
             session.use_texture_render_changed();
@@ -1624,7 +1646,7 @@ pub fn main_load_lan_peers() {
         ("name", "load_lan_peers".to_owned()),
         (
             "peers",
-            serde_json::to_string(&get_lan_peers()).unwrap_or_default(),
+            main_get_lan_peers(),
         ),
     ]);
     let _res = flutter::push_global_event(
@@ -2602,7 +2624,7 @@ pub fn is_incoming_only() -> SyncReturn<bool> {
 }
 
 pub fn is_outgoing_only() -> SyncReturn<bool> {
-    SyncReturn(config::is_outgoing_only())
+    SyncReturn(cfg!(any(target_os = "android", target_os = "ios")) || config::is_outgoing_only())
 }
 
 pub fn is_custom_client() -> SyncReturn<bool> {
@@ -2797,6 +2819,17 @@ pub fn main_get_printer_names() -> SyncReturn<String> {
 }
 
 pub fn main_get_common(key: String) -> String {
+    #[cfg(windows)]
+    if key == "switch-receiver-status" {
+        if config::option2bool("stop-service", &config::Config::get_option("stop-service")) {
+            return "stopped".to_owned();
+        }
+        return match crate::ipc::get_config("id") {
+            Ok(Some(id)) if !id.is_empty() => "ready",
+            _ => "unavailable",
+        }
+        .to_owned();
+    }
     if key == "is-printer-installed" {
         #[cfg(target_os = "windows")]
         {
@@ -3071,6 +3104,11 @@ pub fn main_set_common(_key: String, _value: String) {
 
 pub fn session_set_common(session_id: SessionID, key: String, value: String) {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
+        #[cfg(windows)]
+        if key == "viewer-minimized" {
+            sessions::set_minimized(&s, &session_id, value == "Y");
+            return;
+        }
         if key == "continue-insecure-connection"
         {
             s.continue_insecure_connection(value == "Y");
@@ -3093,6 +3131,14 @@ pub fn session_get_common(
     #[allow(unused_variables)] param: String,
 ) -> Option<String> {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
+        #[cfg(windows)]
+        if key == "explorer-round" {
+            return s.explorer_round();
+        }
+        #[cfg(windows)]
+        if key == "explorer-drop" {
+            return s.explorer_query(&param);
+        }
         let v = if key == "is_screenshot_supported" {
             s.is_screenshot_supported().to_string()
         } else if key == "login_method" {
@@ -3115,8 +3161,6 @@ pub mod server_side {
         sys::{jboolean, jstring},
         JNIEnv,
     };
-
-    use crate::start_server;
 
     #[no_mangle]
     pub unsafe extern "system" fn Java_ffi_FFI_startServer(
@@ -3144,15 +3188,11 @@ pub mod server_side {
                 crate::read_custom_client(&custom_client_config);
             }
         }
-        std::thread::spawn(move || start_server(true));
     }
 
     #[no_mangle]
     pub unsafe extern "system" fn Java_ffi_FFI_startService(_env: JNIEnv, _class: JClass) {
-        log::debug!("startService from jvm");
-        config::Config::set_option("stop-service".into(), "".into());
-        crate::rendezvous_mediator::reset_needs_deploy_notification();
-        crate::rendezvous_mediator::RendezvousMediator::restart();
+
     }
 
     #[no_mangle]

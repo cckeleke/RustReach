@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
+import 'package:flutter_hbb/desktop/widgets/stage1_home_style.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
@@ -86,6 +87,31 @@ void main() {
     binding.privacy = true;
     binding.blocked = false;
   });
+  for (final dark in [false, true]) {
+    testWidgets('approval uses home palette and centered labels dark=$dark',
+        (tester) async {
+      await tester.pumpWidget(_card(_visitor(5), dark: dark));
+      await tester.pumpAndSettle();
+      final accept = find.text('Accept');
+      final context = tester.element(accept);
+      final style = Stage1HomeStyle.primaryButton(context);
+      BoxDecoration button(String label) => tester
+          .widgetList<Container>(find.ancestor(
+              of: find.text(label), matching: find.byType(Container)))
+          .firstWhere((c) => c.decoration is BoxDecoration)
+          .decoration! as BoxDecoration;
+      expect(button('Accept').color, style.backgroundColor!.resolve({}));
+      expect(tester.widget<Text>(accept).style!.color,
+          style.foregroundColor!.resolve({}));
+      expect(button('Cancel').color, Stage1HomeStyle.surface(context));
+      expect(button('Cancel').border, Border.all(color: Stage1HomeStyle.line(context)));
+      for (final label in ['Accept', 'Cancel']) {
+        final text = find.text(label);
+        final ink = find.ancestor(of: text, matching: find.byType(InkWell)).first;
+        expect(tester.getCenter(text).dx, closeTo(tester.getCenter(ink).dx, .1));
+      }
+    });
+  }
   testWidgets(
       'collapsed permissions name active extras; actions stay fixed when scrolling',
       (tester) async {

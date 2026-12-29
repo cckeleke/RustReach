@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'color_theme_extension.dart';
 import 'stage1_home_style.dart';
+import 'stage1_dialog_style.dart';
 
 /// Only the main window embeds settings. Keep the local palette and layout
 /// scoped to this panel, including settings built asynchronously by the pages.
@@ -24,35 +25,15 @@ class Stage1SettingsPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final accent = Stage1HomeStyle.accent(context);
-    final surface = Stage1HomeStyle.surface(context);
-    final line = dark ? const Color(0xff373e50) : const Color(0xffdfe5f3);
-    final ink = dark ? const Color(0xffedf0fa) : const Color(0xff18233f);
-    final onAccent = dark ? const Color(0xff151b35) : Colors.white;
+    final theme = Stage1DialogStyle.controls(
+      Theme.of(context),
+      Stage1HomeStyle.duration(context),
+      desktop: true,
+    );
+    final surface = theme.colorScheme.surface;
+    final line = theme.inputDecorationTheme.enabledBorder!.borderSide.color;
     return Theme(
       data: theme.copyWith(
-        primaryColor: accent,
-        colorScheme: theme.colorScheme.copyWith(
-          primary: accent,
-          secondary: accent,
-          onPrimary: onAccent,
-          onSecondary: onAccent,
-          surface: surface,
-          onSurface: ink,
-        ),
-        hoverColor: accent.withOpacity(.07),
-        switchTheme: theme.switchTheme.copyWith(
-          thumbColor: WidgetStateProperty.resolveWith((states) =>
-              states.contains(WidgetState.disabled) ? null : Colors.white),
-          trackColor: WidgetStateProperty.resolveWith(
-              (states) => states.contains(WidgetState.disabled)
-                  ? null
-                  : states.contains(WidgetState.selected)
-                      ? accent
-                      : const Color(0xff99a4b5)),
-        ),
         canvasColor: surface,
         cardColor: surface,
         dividerColor: line,
@@ -63,32 +44,15 @@ class Stage1SettingsPanel extends StatelessWidget {
             else
               extension,
         ],
-        inputDecorationTheme: theme.inputDecorationTheme.copyWith(
-          fillColor: surface,
-          enabledBorder: OutlineInputBorder(
-            borderSide: BorderSide(color: line),
-            borderRadius: BorderRadius.circular(8),
-          ),
-        ),
-        elevatedButtonTheme: ElevatedButtonThemeData(
-          style: ElevatedButton.styleFrom(
-            elevation: 0,
-            minimumSize: const Size(64, 35),
-            visualDensity: VisualDensity.standard,
-            backgroundColor: accent,
-            foregroundColor: onAccent,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
-          ),
-        ),
       ),
       child: Material(
         color: Stage1HomeStyle.canvas(context),
         child: LayoutBuilder(builder: (context, box) {
           final compact = box.maxWidth < 660 || box.maxHeight < 600;
-          final inset = box.maxWidth < 440 ? 12.0 : (compact ? 20.0 : 32.0);
+          final inset = Stage1HomeStyle.pageInsets(context);
+          final x = box.maxWidth < 440 ? 12.0 : compact ? 20.0 : inset.left;
           return Padding(
-            padding: EdgeInsets.fromLTRB(inset, compact ? 12 : 27, inset, 0),
+            padding: EdgeInsets.fromLTRB(x, compact ? 12 : inset.top, compact ? x : inset.right, 0),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -97,10 +61,7 @@ class Stage1SettingsPanel extends StatelessWidget {
                   child: Text(title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: compact ? 22 : 26,
-                          fontWeight: FontWeight.w700,
-                          color: ink)),
+                      style: Stage1HomeStyle.heading(context, compact: compact)),
                 ),
                 const SizedBox(height: 6),
                 categories,
@@ -164,6 +125,7 @@ class _CategoriesState extends State<Stage1SettingsCategories> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final behavior = ScrollConfiguration.of(context);
+    final pressed = Stage1HomeStyle.pressed(context);
     const shape = ContinuousRectangleBorder(
       borderRadius: BorderRadius.all(Radius.circular(16)),
     );
@@ -204,13 +166,13 @@ class _CategoriesState extends State<Stage1SettingsCategories> {
                         ),
                         overlayColor: WidgetStateProperty.resolveWith((states) {
                           if (states.contains(WidgetState.pressed)) {
-                            return colors.primary.withOpacity(.16);
+                            return pressed;
                           }
                           if (states.contains(WidgetState.focused)) {
-                            return colors.primary.withOpacity(.13);
+                            return theme.focusColor;
                           }
                           return states.contains(WidgetState.hovered)
-                              ? colors.primary.withOpacity(.07)
+                              ? theme.hoverColor
                               : Colors.transparent;
                         }),
                         side: WidgetStateProperty.resolveWith((states) =>
@@ -383,12 +345,12 @@ class _ChoiceState extends State<Stage1SettingChoice> {
           maximumSize: WidgetStatePropertyAll(Size(width, 320)),
           visualDensity: VisualDensity.standard,
           padding: const WidgetStatePropertyAll(EdgeInsets.all(5)),
-          backgroundColor: WidgetStatePropertyAll(theme.cardColor),
+          backgroundColor: WidgetStatePropertyAll(Stage1HomeStyle.surface(context)),
           surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
           shadowColor: const WidgetStatePropertyAll(Colors.black38),
-          elevation: const WidgetStatePropertyAll(6),
+          elevation: const WidgetStatePropertyAll(4),
           shape: WidgetStatePropertyAll(
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
           side: WidgetStatePropertyAll(BorderSide(color: theme.dividerColor)),
         ),
         builder: (context, menu, child) => OutlinedButton(
@@ -400,7 +362,7 @@ class _ChoiceState extends State<Stage1SettingChoice> {
             side: BorderSide(
                 color: menu.isOpen ? colors.primary : theme.dividerColor),
             shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             minimumSize: const Size(0, 38),
             visualDensity: VisualDensity.standard,

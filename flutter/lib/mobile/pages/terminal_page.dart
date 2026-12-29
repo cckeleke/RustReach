@@ -679,7 +679,7 @@ class _TerminalPageState extends State<TerminalPage>
         onPressed: _toggleRow3Expanded,
         child: Text(_row3Expanded ? '∧' : '∨'),
         style: ElevatedButton.styleFrom(
-          minimumSize: const Size(terminalKeyboardKeyWidth, 32),
+          minimumSize: const Size(terminalKeyboardKeyWidth, 44),
           padding: EdgeInsets.zero,
           textStyle: const TextStyle(fontSize: 12),
           backgroundColor:
@@ -722,10 +722,10 @@ class _TerminalPageState extends State<TerminalPage>
           padding: EdgeInsets.zero,
           textStyle: const TextStyle(fontSize: 12),
           backgroundColor: isLocked
-              ? Colors.blue
+              ? Theme.of(context).colorScheme.primary
               : Theme.of(context).colorScheme.surfaceContainerHighest,
           foregroundColor: isLocked
-              ? Colors.white
+              ? Theme.of(context).colorScheme.onPrimary
               : Theme.of(context).colorScheme.onSurfaceVariant,
         ),
       ),

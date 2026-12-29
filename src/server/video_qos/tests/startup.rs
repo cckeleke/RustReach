@@ -18,6 +18,17 @@ fn reply(qos: &mut VideoQoS, delay: u32) {
     qos.advance_ms(1000);
 }
 
+#[cfg(all(windows, feature = "vram"))]
+#[test]
+fn encoder_start_is_bounded_and_only_for_one_display() {
+    for (cap, init) in [(15, 30), (30, 30), (45, 45), (120, 60)] {
+        let mut qos = session(cap, true);
+        assert_eq!(qos.encoder_start_fps(), init);
+        qos.new_display("second".to_owned());
+        assert_eq!(qos.encoder_start_fps(), 30);
+    }
+}
+
 #[test]
 fn clean_startup_reaches_the_cap_without_waiting_for_slow_growth() {
     println!("| cap | base RTT ms | ABR | replies to cap | FPS after each reply |");
@@ -41,6 +52,28 @@ fn clean_startup_reaches_the_cap_without_waiting_for_slow_growth() {
                 assert_eq!(qos.fps(), cap, "base={base} ABR={abr}: {trace:?}");
                 assert_eq!(qos.ratio(), Quality::Balanced.ratio());
             }
+        }
+    }
+}
+
+#[test]
+fn raising_a_stable_cap_probes_again_but_stops_on_queue_growth() {
+    for delay in [16, 80] {
+        let mut qos = session(45, true);
+        for _ in 0..8 {
+            reply(&mut qos, 16);
+        }
+        assert_eq!(qos.fps(), 45);
+        qos.user_custom_fps(1, 120);
+        assert_eq!(qos.fps(), 45);
+        reply(&mut qos, delay);
+        for _ in 0..3 {
+            reply(&mut qos, 16);
+        }
+        if delay == 16 {
+            assert_eq!(qos.fps(), 120);
+        } else {
+            assert!(qos.fps() < 120);
         }
     }
 }

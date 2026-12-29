@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
-import '../../common.dart' show translate;
+import '../../common.dart' show translate, isDesktop, isWeb;
 import '../../common/formatter/id_formatter.dart';
 import 'stage1_device_art.dart';
 import 'stage1_home_style.dart';
+import 'stage1_peer_status.dart';
 
 class Stage1WaitAccept extends StatelessWidget {
   const Stage1WaitAccept(
@@ -16,11 +17,12 @@ class Stage1WaitAccept extends StatelessWidget {
   final bool file;
 
   // A connection address can also include routing options and a server key.
-  static bool supports(String id) => RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id);
+  static bool supports(String id) => RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id) || isStage1DirectIp(id);
 
   @override
   Widget build(BuildContext context) {
     final styles = Theme.of(context).textTheme;
+    final desktop = isDesktop && !isWeb;
     final accent = Stage1HomeStyle.accent(context);
     final zh = translate('Permissions') == '权限';
     final title = zh
@@ -33,12 +35,12 @@ class Stage1WaitAccept extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(title,
-                style: styles.titleLarge
+                style: desktop ? Theme.of(context).dialogTheme.titleTextStyle : styles.titleLarge
                     ?.copyWith(fontSize: 19, fontWeight: FontWeight.w600)),
             const SizedBox(height: 16),
             Container(
               padding: const EdgeInsets.all(12),
-              decoration: Stage1HomeStyle.panel(context)
+              decoration: desktop ? Stage1HomeStyle.insetPanel(context) : Stage1HomeStyle.panel(context)
                   .copyWith(color: Stage1HomeStyle.canvas(context)),
               child: Row(children: [
                 SizedBox(

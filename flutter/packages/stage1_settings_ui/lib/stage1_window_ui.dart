@@ -10,3 +10,4 @@ export 'src/stage1_title_bar.dart';
 export 'src/stage1_home_surface.dart';
 export 'src/stage1_device_header.dart';
 export 'src/stage1_window_body.dart';
+export 'src/stage1_home_style.dart';

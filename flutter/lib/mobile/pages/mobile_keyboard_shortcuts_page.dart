@@ -69,18 +69,18 @@ class _PhysicalKeyboardHintBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = theme.colorScheme.primary.withOpacity(0.08);
+    final color = theme.colorScheme.primary.withOpacity(0.12);
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: color,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.info_outline,
-              size: 18, color: theme.colorScheme.primary),
+          Icon(Icons.keyboard_alt_outlined,
+              size: 22, color: theme.colorScheme.primary),
           const SizedBox(width: 8),
           Expanded(
             child: Text(

@@ -12,20 +12,17 @@ import 'stage1_toolbar_style.dart';
 
 class TransferStyle {
   static bool dark(BuildContext c) => Theme.of(c).brightness == Brightness.dark;
-  static Color ink(BuildContext c) =>
-      dark(c) ? const Color(0xfff2f4ff) : const Color(0xff191f35);
-  static Color sub(BuildContext c) =>
-      dark(c) ? const Color(0xffbdc6d7) : const Color(0xff626d83);
-  static Color line(BuildContext c) =>
-      dark(c) ? const Color(0xff373e50) : const Color(0xffe2e6ef);
+  static Color ink(BuildContext c) => Theme.of(c).colorScheme.onSurface;
+  static Color sub(BuildContext c) => Stage1HomeStyle.secondaryText(c);
+  static Color line(BuildContext c) => Stage1HomeStyle.line(c);
   static Color wash(BuildContext c) =>
       dark(c) ? const Color(0xff333955) : const Color(0xffe6eaff);
   static BoxDecoration panel(BuildContext c) => BoxDecoration(
       color: Stage1HomeStyle.surface(c),
-      borderRadius: BorderRadius.circular(13),
+      borderRadius: BorderRadius.circular(Stage1HomeStyle.radius),
       border: Border.all(color: line(c)));
   static ShapeBorder menuShape(BuildContext c) => RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(8),
       side: BorderSide(color: line(c)));
   static Widget folder(BuildContext c) => SizedBox.square(
       dimension: 22, child: stage1NavIcon(Icons.folder_rounded, ink(c)));
@@ -135,7 +132,10 @@ class Stage1FileRow extends StatelessWidget {
                       else ...[
                         SizedBox(width: widths[0] - 38, child: name),
                         const SizedBox(width: 3),
-                        SizedBox(width: widths[1], child: detail(modified)),
+                        SizedBox(width: widths[1], child: Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: detail(modified),
+                        )),
                         const SizedBox(width: 3),
                         SizedBox(width: widths[2], child: detail(type)),
                         const SizedBox(width: 3),
@@ -213,8 +213,7 @@ class Stage1TransferAction extends StatelessWidget {
     return Obx(() {
       final items = controller.selectedItems.items;
       final accent = Stage1HomeStyle.accent(context);
-      final foreground =
-          TransferStyle.dark(context) ? const Color(0xff161c36) : Colors.white;
+      final foreground = Theme.of(context).colorScheme.onPrimary;
       return Padding(
           padding: const EdgeInsets.fromLTRB(7, 10, 7, 4),
           child: Row(children: [
@@ -230,8 +229,8 @@ class Stage1TransferAction extends StatelessWidget {
                   style: ElevatedButton.styleFrom(
                       backgroundColor: accent,
                       foregroundColor: foreground,
-                      disabledBackgroundColor: accent.withOpacity(.55),
-                      disabledForegroundColor: foreground,
+                      disabledBackgroundColor: TransferStyle.ink(context).withOpacity(.08),
+                      disabledForegroundColor: TransferStyle.sub(context),
                       minimumSize: const Size(0, 35),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       textStyle: Theme.of(context)
@@ -240,7 +239,7 @@ class Stage1TransferAction extends StatelessWidget {
                           ?.copyWith(fontSize: 14, fontWeight: FontWeight.w500),
                       padding: const EdgeInsets.symmetric(horizontal: 14),
                       shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(7)),
+                          borderRadius: BorderRadius.circular(8)),
                       elevation: 0),
                   onPressed: SelectedItems.valid(items) ? onPressed : null,
                   child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -279,10 +278,7 @@ class _Queue extends StatelessWidget {
                       : '${translate('Transfer file')} · ${translate('List')}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      color: TransferStyle.ink(context),
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600))),
+                  style: Stage1HomeStyle.sectionTitle(context))),
           const SizedBox(width: 10),
           Text('${rows.length}',
               style: TextStyle(color: TransferStyle.sub(context))),

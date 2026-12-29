@@ -117,9 +117,16 @@ class ButtonOP extends StatelessWidget {
         height: height,
         width: 200,
         child: Obx(() => ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: primaryColor,
-            ).copyWith(elevation: ButtonStyleButton.allOrNull(0.0)),
+            style: isDesktop && !isWeb
+                ? ElevatedButton.styleFrom(
+                    backgroundColor: Theme.of(context).colorScheme.surface,
+                    foregroundColor: Theme.of(context).colorScheme.onSurface,
+                    side: Theme.of(context).inputDecorationTheme.enabledBorder?.borderSide,
+                    elevation: 0,
+                  )
+                : ElevatedButton.styleFrom(
+                    backgroundColor: primaryColor,
+                  ).copyWith(elevation: ButtonStyleButton.allOrNull(0.0)),
             onPressed:
                 curOP.value == 'rustdesk' || !canStartAuth() ? null : onTap,
             child: Row(
@@ -700,7 +707,7 @@ class LoginWidgetUserPass extends StatelessWidget {
 const kAuthReqTypeOidc = 'oidc/';
 
 bool get _useStage1AccountDialogs =>
-    isWindows &&
+    (isWindows || isMobile) &&
     !isWeb &&
     !kUseCompatibleUiMode &&
     !bind.isIncomingOnly() &&
@@ -896,7 +903,9 @@ Future<bool?> _openLoginDialog() async {
                 if (!inProgress)
                   SelectableText(
                     error.toString(),
-                    style: const TextStyle(fontSize: 11, color: Colors.red),
+                    style: stage1 && !isMobile
+                        ? TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error)
+                        : const TextStyle(fontSize: 11, color: Colors.red),
                     textAlign: TextAlign.center,
                   ),
               ],
@@ -999,8 +1008,22 @@ Future<bool?> _openLoginDialog() async {
     final titlePadding = EdgeInsets.fromLTRB(MyTheme.dialogPadding, 0, 0, 0);
 
     return CustomAlertDialog(
-      title: title,
-      titlePadding: titlePadding,
+      title: stage1 && !isMobile
+          ? Row(children: [
+              Icon(Icons.person_outline_rounded, size: 22,
+                  color: Theme.of(context).colorScheme.primary),
+              const SizedBox(width: 10),
+              Expanded(child: Text(translate('Login'))),
+              IconButton(
+                tooltip: translate('Close'),
+                onPressed: onDialogCancel,
+                icon: const Icon(Icons.close_rounded, size: 19),
+                constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+                padding: EdgeInsets.zero,
+              ),
+            ])
+          : title,
+      titlePadding: stage1 && !isMobile ? MyTheme.dialogTitlePadding() : titlePadding,
       contentBoxConstraints: BoxConstraints(
         minWidth: isWindows && !isWeb && !bind.isIncomingOnly() &&
                 !bind.isOutgoingOnly() && !bind.isCustomClient()

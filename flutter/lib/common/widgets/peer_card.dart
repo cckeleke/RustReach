@@ -10,12 +10,14 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../common.dart';
+import 'lan_connection.dart';
 import '../../common/formatter/id_formatter.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
 import '../../desktop/widgets/stage1_device_art.dart';
+import '../../desktop/widgets/stage1_dialog_style.dart';
 import '../../desktop/widgets/stage1_home_shell.dart';
 import '../../desktop/widgets/stage1_home_style.dart';
 import '../../desktop/widgets/stage1_peer_status.dart';
@@ -65,6 +67,9 @@ class _PeerCardState extends State<_PeerCard>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    if (isMobile) {
+      return gestureDetector(child: _buildPeerTile(context, widget.peer, null));
+    }
     return Obx(() =>
         stateGlobal.isPortrait.isTrue ? _buildPortrait() : _buildLandscape());
   }
@@ -91,7 +96,14 @@ class _PeerCardState extends State<_PeerCard>
             }
           }
         },
-        onLongPress: () => peerTabModel.select(peer),
+        onLongPress: () {
+          if (isMobile && widget.tab == PeerTabIndex.fav &&
+              peerTabModel.currentTab == PeerTabIndex.recent.index) {
+            peerTabModel.setCurrentTabCachedPeers([]);
+            peerTabModel.setCurrentTab(PeerTabIndex.fav.index);
+          }
+          peerTabModel.select(peer);
+        },
         child: child);
   }
 
@@ -267,6 +279,85 @@ class _PeerCardState extends State<_PeerCard>
     );
   }
 
+  Widget _mobileDevice(Peer peer, bool portrait) {
+    final grid = !portrait && peerCardUiType.value == PeerUiType.grid;
+    final compact = !portrait && !grid;
+    final host = hideUsernameOnCard == true
+        ? peer.hostname
+        : [peer.username, peer.hostname].where((v) => v.isNotEmpty).join('@');
+    final subtitle = [
+      if (peer.alias.isNotEmpty) formatID(peer.id),
+      if (host.isNotEmpty) host,
+      if (_showNote(peer)) peer.note,
+    ].join(' · ');
+    final theme = Theme.of(context);
+    final art = Stack(alignment: Alignment.bottomRight, children: [
+      SizedBox(
+        width: grid
+            ? 112
+            : compact
+                ? 40
+                : 70,
+        height: grid
+            ? 76
+            : compact
+                ? 36
+                : 54,
+        child: Stage1DeviceArt(peerId: peer.id, thumbnail: true),
+      ),
+      getPlatformImage(peer.platform, size: compact ? 12 : 16),
+      if (_shouldBuildPasswordIcon(peer))
+        Positioned(
+            top: 0,
+            left: 0,
+            child: Icon(Icons.key_rounded,
+                size: 13, color: Stage1HomeStyle.accent(context))),
+    ]);
+    final details = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          getOnline(4, peer.online),
+          Expanded(
+              child: Text(peer.alias.isEmpty ? formatID(peer.id) : peer.alias,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w600))),
+        ]),
+        if (subtitle.isNotEmpty)
+          Text(subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+      ],
+    );
+    final row = Row(children: [
+      if (!grid) ...[art, const SizedBox(width: 8)],
+      Expanded(
+          child: portrait
+              ? details
+              : FittedBox(
+                  alignment: Alignment.centerLeft,
+                  fit: BoxFit.scaleDown,
+                  child: SizedBox(width: 150, child: details),
+                )),
+      portrait
+          ? checkBoxOrActionMorePortrait(peer)
+          : checkBoxOrActionMoreLandscape(peer, isTile: !grid),
+    ]);
+    return Container(
+      decoration: Stage1HomeStyle.panel(context),
+      padding: EdgeInsets.fromLTRB(
+          compact ? 4 : 10, portrait ? 10 : 0, 4, portrait ? 10 : 0),
+      child: grid
+          ? Column(children: [Expanded(child: Center(child: art)), row])
+          : row,
+    );
+  }
+
   Widget _buildPeerTile(
       BuildContext context, Peer peer, Rx<BoxDecoration?>? deco) {
     hideUsernameOnCard ??=
@@ -282,7 +373,10 @@ class _PeerCardState extends State<_PeerCard>
               : '',
       child: Stack(children: [
         Obx(
-          () => deco == null
+          () => isMobile
+              ? _mobileDevice(peer, stateGlobal.isPortrait.isTrue ||
+                  context.findAncestorWidgetOfExactType<CustomScrollView>() != null)
+              : deco == null
               ? makeChild(stateGlobal.isPortrait.isTrue, peer)
               : Container(
                   foregroundDecoration: deco.value,
@@ -452,6 +546,11 @@ class _PeerCardState extends State<_PeerCard>
     final zh = connectLabel == '连接';
     // A false flag also covers peers for which no status has arrived yet.
     final directIp = isStage1DirectIp(peer.id);
+    final hints = widget.tab == PeerTabIndex.lan && !peer.forceAlwaysRelay &&
+            peer.hostname.isNotEmpty && !isWeb
+        ? validLanAddresses(peer.lanIPv4)
+        : const <String>[];
+    final shownIp = hints.length == 1 ? hints.single : null;
     final online = !directIp && peer.online;
     final offline = !directIp && !online &&
         (widget.tab == PeerTabIndex.recent || widget.tab == PeerTabIndex.fav) &&
@@ -507,11 +606,30 @@ class _PeerCardState extends State<_PeerCard>
             status: status,
             selecting: model.multiSelectionMode,
             connectLabel: zh
-                ? (online || directIp ? '连接桌面' : '尝试连接')
+                ? (online || directIp || (isWindows && !isWeb && widget.tab == PeerTabIndex.lan)
+                    ? '连接桌面' : '尝试连接')
                 : connectLabel,
             fileLabel: zh ? '传文件' : translate('Transfer file'),
             moreLabel: zh ? '更多' : translate('More'),
-            onConnect: () => widget.connect(context, peer.id),
+            connectionNotice: shownIp == null ? null : Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+              child: Row(children: [
+                Expanded(child: FittedBox(fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(shownIp, textDirection: TextDirection.ltr,
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    Text(zh ? '仅限可信网络 · 直连无端到端加密' : 'Trusted networks only · No end-to-end encryption',
+                        style: const TextStyle(fontSize: 12)),
+                  ]))),
+                TextButton(
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 34),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                  onPressed: () => connect(context, peer.id),
+                  child: Text(zh ? '使用设备 ID' : 'Use device ID')),
+              ])),
+            onConnect: shownIp == null ? () => widget.connect(context, peer.id)
+                : () => connectInPeerTab(context, peer, widget.tab, shownIp: shownIp),
             onTransfer: () => connectInPeerTab(context, peer, widget.tab,
                 isFileTransfer: true),
             onMore: (anchor) => _showAnchoredMenu(anchor, peer),
@@ -536,7 +654,7 @@ class _PeerCardState extends State<_PeerCard>
         child: selected
             ? Icon(
                 Icons.check_box,
-                color: MyTheme.accent,
+                color: isMobile ? Theme.of(context).colorScheme.primary : MyTheme.accent,
               )
             : Icon(Icons.check_box_outline_blank),
       );
@@ -550,6 +668,10 @@ class _PeerCardState extends State<_PeerCard>
           : checkbox;
     } else {
       if (isWebDesktop) return _actionMoreWeb(peer);
+      if (isMobile) {
+        return IconButton(tooltip: translate('More'), icon: const Icon(Icons.more_vert),
+          onPressed: () => _showPeerMenu(peer.id));
+      }
       return InkWell(
           child: const Padding(
               padding: EdgeInsets.all(12), child: Icon(Icons.more_vert)),
@@ -571,7 +693,7 @@ class _PeerCardState extends State<_PeerCard>
       final icon = selected
           ? Icon(
               Icons.check_box,
-              color: MyTheme.accent,
+              color: isMobile ? Theme.of(context).colorScheme.primary : MyTheme.accent,
             )
           : Icon(Icons.check_box_outline_blank);
       final checkbox = isWebDesktop
@@ -638,7 +760,7 @@ class _PeerCardState extends State<_PeerCard>
       position: RelativeRect.fromLTRB(
           position.dx, position.dy, position.dx, position.dy),
       items: items,
-      elevation: 8,
+      elevation: isDesktop && !isWeb ? null : 8,
     );
   }
 
@@ -652,13 +774,42 @@ class _PeerCardState extends State<_PeerCard>
   /// User might remove the peer or send a file to the peer.
   void _showPeerMenu(String id) async {
     final position = _menuPos;
-    final items = await super.widget.popupMenuEntryBuilder(context);
+    final items = await super.widget.popupMenuEntryBuilder(context,
+        onArt: isMobile ? () {
+          if (!mounted || widget.peer.id != id) return;
+          Stage1DeviceArt.choose(context,
+              peerId: id,
+              title: widget.peer.alias.isEmpty ? formatID(id) : widget.peer.alias,
+              zh: translate('Connect') == '连接');
+        } : null);
     if (!mounted || widget.peer.id != id) return;
+    if (isMobile) {
+      final alias = widget.peer.alias;
+      await showModalBottomSheet<String>(
+        context: context, isScrollControlled: true, useSafeArea: true,
+        showDragHandle: true,
+        constraints: const BoxConstraints(maxWidth: 560),
+        builder: (sheet) => SafeArea(top: false, child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheet).height * .72),
+          child: ListView(shrinkWrap: true, padding: const EdgeInsets.fromLTRB(12,0,12,12),
+            children: [
+              ListTile(leading: SizedBox.square(dimension: 48,
+                  child: Stage1DeviceArt(peerId: id, thumbnail: true)),
+                title: Text(alias.isEmpty ? formatID(id) : alias,
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: alias.isEmpty ? null : Text(formatID(id))),
+              const Divider(), ...items,
+              TextButton(onPressed: () => Navigator.pop(sheet),
+                  child: Text(translate('Cancel'))),
+            ]))),
+      );
+      return;
+    }
     await mod_menu.showMenu(
       context: context,
       position: position,
       items: items,
-      elevation: 8,
+      elevation: isDesktop && !isWeb ? null : 8,
     );
   }
 
@@ -675,24 +826,35 @@ Future<void> showStage1PeerRemovalConfirmation(
 }) async {
   final confirmed = await showDialog<bool>(
     context: context,
-    builder: (dialogContext) => AlertDialog(
-      title: Text(title),
-      actions: [
-        TextButton(
-          autofocus: true,
-          onPressed: () => Navigator.pop(dialogContext, false),
-          child: Text(cancel),
-        ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: Theme.of(dialogContext).colorScheme.error,
-            foregroundColor: Theme.of(dialogContext).colorScheme.onError,
-          ),
-          onPressed: () => Navigator.pop(dialogContext, true),
-          child: Text(remove),
-        ),
-      ],
-    ),
+    builder: (dialogContext) {
+      final desktop = isDesktop && !isWeb;
+      final colors = Theme.of(dialogContext).colorScheme;
+      void cancelAction() => Navigator.pop(dialogContext, false);
+      void removeAction() => Navigator.pop(dialogContext, true);
+      final danger = ElevatedButton.styleFrom(
+        backgroundColor: colors.error, foregroundColor: colors.onError,
+      );
+      final dialog = AlertDialog(
+        title: Text(title),
+        titlePadding: desktop ? MyTheme.dialogTitlePadding(content: false) : null,
+        actionsPadding: desktop ? MyTheme.dialogActionsPadding() : null,
+        buttonPadding: desktop ? const EdgeInsets.only(left: 10) : null,
+        actions: [
+          if (desktop)
+            OutlinedButton(autofocus: true, onPressed: cancelAction, child: Text(cancel))
+          else
+            TextButton(autofocus: true, onPressed: cancelAction, child: Text(cancel)),
+          if (desktop)
+            ElevatedButton(style: danger, onPressed: removeAction, child: Text(remove))
+          else
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: colors.error, foregroundColor: colors.onError),
+              onPressed: removeAction, child: Text(remove)),
+        ],
+      );
+      return desktop ? Stage1DialogStyle(child: dialog) : dialog;
+    },
   );
   if (confirmed == true) await onRemove();
 }
@@ -721,7 +883,22 @@ abstract class BasePeerCard extends StatelessWidget {
       BuildContext context, {VoidCallback? onArt}) async {
     var items = await _buildMenuItems(context);
     if (!context.mounted) return [];
-    if (onArt != null) {
+    if (isMobile && onArt != null) {
+      // Keep connection actions directly tappable, not in a desktop submenu.
+      final common = items.whereType<Stage1CommonAction>();
+      items = [
+        ...common.where((entry) => entry.favorite),
+        ...common.where((entry) => !entry.favorite),
+        MenuEntryButton<String>(
+          childBuilder: (style) => Text(translate('Connect') == '连接'
+              ? '更换插画' : 'Change illustration', style: style),
+          proc: onArt,
+          dismissOnClicked: true,
+        ),
+        MenuEntryDivider<String>(),
+        ...items.where((entry) => entry is! Stage1CommonAction),
+      ];
+    } else if (onArt != null) {
       items = buildStage1PeerMenu(items,
           zh: translate('Connect') == '连接',
           onArt: onArt,
@@ -730,9 +907,9 @@ abstract class BasePeerCard extends StatelessWidget {
     return items
         .map((e) => e.build(
               context,
-              const MenuConfig(
-                  commonColor: CustomPopupMenuTheme.commonColor,
-                  height: CustomPopupMenuTheme.height,
+              MenuConfig(
+                commonColor: isMobile ? Theme.of(context).colorScheme.primary : CustomPopupMenuTheme.commonColor,
+                height: isMobile ? 48 : CustomPopupMenuTheme.height,
                   dividerHeight: CustomPopupMenuTheme.dividerHeight)))
           .expand((i) => i)
           .toList();
@@ -1089,7 +1266,7 @@ abstract class BasePeerCard extends StatelessWidget {
       ),
       proc: () {
         final stage1 = context.mounted &&
-            context.getInheritedWidgetOfExactType<Stage1Scope>() != null;
+            (isMobile || context.getInheritedWidgetOfExactType<Stage1Scope>() != null);
         final addressBook = stage1 && tab == PeerTabIndex.ab
             ? gFFI.abModel.current : null;
         onSubmit() async {
@@ -1169,19 +1346,17 @@ abstract class BasePeerCard extends StatelessWidget {
     return Stage1CommonAction(favorite: true,
       childBuilder: (TextStyle? style) => Row(
         children: [
-          Text(
-            isWindows && !isWeb && translate('Connect') == '连接'
+          Expanded(child: Text(
+            (isWindows || isMobile) && !isWeb && translate('Connect') == '连接'
                 ? '添加常用设备' : translate('Add to Favorites'),
             style: style,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          )),
+          Padding(
+            padding: const EdgeInsetsDirectional.only(end: 4),
+            child: Transform.scale(scale: 0.8, child: Icon(Icons.star_outline)),
           ),
-          Expanded(
-              child: Align(
-            alignment: Alignment.centerRight,
-            child: Transform.scale(
-              scale: 0.8,
-              child: Icon(Icons.star_outline),
-            ),
-          ).marginOnly(right: 4)),
         ],
       ),
       proc: () {
@@ -1208,19 +1383,17 @@ abstract class BasePeerCard extends StatelessWidget {
     return Stage1CommonAction(favorite: true,
       childBuilder: (TextStyle? style) => Row(
         children: [
-          Text(
-            isWindows && !isWeb && translate('Connect') == '连接'
+          Expanded(child: Text(
+            (isWindows || isMobile) && !isWeb && translate('Connect') == '连接'
                 ? '从常用设备移除' : translate('Remove from Favorites'),
             style: style,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          )),
+          Padding(
+            padding: const EdgeInsetsDirectional.only(end: 4),
+            child: Transform.scale(scale: 0.8, child: Icon(Icons.star)),
           ),
-          Expanded(
-              child: Align(
-            alignment: Alignment.centerRight,
-            child: Transform.scale(
-              scale: 0.8,
-              child: Icon(Icons.star),
-            ),
-          ).marginOnly(right: 4)),
         ],
       ),
       proc: () {
@@ -1274,7 +1447,7 @@ class RecentPeerCard extends BasePeerCard {
   @override
   Future<List<MenuEntryBase<String>>> _buildMenuItems(
       BuildContext context) async {
-    final refreshFav = isWindows && !isWeb &&
+    final refreshFav = isMobile || isWindows && !isWeb &&
         context.findAncestorWidgetOfExactType<Stage1HomeShell>() != null;
     final List favs = (await bind.mainGetFav()).toList();
 
@@ -1323,7 +1496,7 @@ class FavoritePeerCard extends BasePeerCard {
   @override
   Future<List<MenuEntryBase<String>>> _buildMenuItems(
       BuildContext context) async {
-    final combined = isWindows && !isWeb &&
+    final combined = isMobile || isWindows && !isWeb &&
         context.findAncestorWidgetOfExactType<Stage1DeviceGrid>()?.onManage != null;
     final menuItems = await _buildConnectionMenuItems(context);
     menuItems.add(MenuEntryDivider());
@@ -1776,7 +1949,48 @@ void connectInPeerTab(BuildContext context, Peer peer, PeerTabIndex tab,
     bool isTcpTunneling = false,
     bool isRDP = false,
     bool isTerminal = false,
-    String loginMethod = ''}) async {
+    String loginMethod = '',
+    String? shownIp}) async {
+  if (isWindows && !isWeb && tab == PeerTabIndex.lan &&
+      !isFileTransfer && !isViewCamera && !isTcpTunneling && !isRDP &&
+      !isTerminal && !peer.forceAlwaysRelay) {
+    final relay = await bind.mainGetPeerOption(
+        id: peer.id, key: kOptionForceAlwaysRelay);
+    if (!context.mounted) return;
+    if (!option2bool(kOptionForceAlwaysRelay, relay)) {
+      final host = peer.hostname;
+      Future<List<String>> recent() async =>
+          lanTargets(await bind.mainGetLanPeers(), peer.id, host);
+      Future<List<String>> refresh() async {
+        await bind.mainDiscover();
+        // Discovery runs on a worker with a three-second response window.
+        await Future<void>.delayed(const Duration(milliseconds: 3100));
+        return recent();
+      }
+      var addresses = await recent();
+      if (!context.mounted) return;
+      if (matchesShownLanAddress(shownIp, addresses)) {
+        connect(context, addresses.single, loginMethod: 'request-approval');
+        return;
+      }
+      final zh = translate('Connect') == '连接';
+      while (context.mounted) {
+        final target = await chooseLanTarget(context, id: peer.id,
+            host: host, zh: zh, addresses: addresses, refresh: refresh);
+        if (target == null || !context.mounted) return;
+        if (target == peer.id) break;
+        // Never reuse a password or silently follow a changed address.
+        addresses = await recent();
+        if (!context.mounted) return;
+        if (addresses.contains(target)) {
+          connect(context, target, loginMethod: 'request-approval');
+          return;
+        }
+        showToast(zh ? '地址已变化，请重新确认' : 'Address changed. Confirm again.');
+      }
+      if (!context.mounted) return;
+    }
+  }
   var password = '';
   bool isSharedPassword = false;
   if (tab == PeerTabIndex.ab) {

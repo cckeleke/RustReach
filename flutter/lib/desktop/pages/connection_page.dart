@@ -15,8 +15,10 @@ import 'package:window_manager/window_manager.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../../common.dart';
+import '../../utils/connection_recovery.dart';
 import '../../common/formatter/id_formatter.dart';
 import '../../common/widgets/peer_tab_page.dart';
+import '../../common/widgets/lan_connection.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
@@ -40,6 +42,10 @@ class OnlineStatusWidget extends StatefulWidget {
 class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   final _svcStopped = Get.find<RxBool>(tag: 'stop-service');
   final _svcIsUsingPublicServer = true.obs;
+  final _ipcDisconnected = false.obs;
+  final _health = BackgroundHealth();
+  bool _polling = false;
+  bool _restoring = false;
   Timer? _updateTimer;
 
   double get em => 14.0;
@@ -72,12 +78,20 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
   Widget build(BuildContext context) {
     final isIncomingOnly = bind.isIncomingOnly();
     startServiceWidget() => Offstage(
-          offstage: !_svcStopped.value,
+          offstage: !_svcStopped.value || _ipcDisconnected.value,
           child: InkWell(
                   onTap: () async {
-                    await start_service(true);
+                    if (_restoring) return;
+                    _restoring = true;
+                    try {
+                      await start_service(true);
+                      if (mounted) await updateStatus();
+                    } finally {
+                      _restoring = false;
+                    }
                   },
-                  child: Text(translate("Start service"),
+                  child: Text(isWindows && translate('Connect') == '连接'
+                          ? '恢复接收' : translate("Start service"),
                       style: TextStyle(
                           decoration: TextDecoration.underline, fontSize: em)))
               .marginOnly(left: em),
@@ -115,7 +129,7 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
         );
 
     basicWidget() => Stage1ConnectionStatus(
-          color: _svcStopped.value || stateGlobal.svcStatus.value == SvcStatus.connecting
+          color: _ipcDisconnected.value || _svcStopped.value || stateGlobal.svcStatus.value == SvcStatus.connecting
               ? kColorWarn
               : (stateGlobal.svcStatus.value == SvcStatus.ready
                   ? Color.fromARGB(255, 50, 190, 166)
@@ -145,6 +159,26 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
 
   _buildConnStatusMsg() {
     widget.onSvcStatusChanged?.call();
+    if (isWindows && _ipcDisconnected.value) {
+      final zh = translate('Connect') == '连接';
+      final hint = zh ? '请退出托盘中的其他版本，再从同一个目录打开软件。'
+          : 'Quit other copies from the tray and reopen from the same folder.';
+      return InkWell(
+        onTap: () {
+          final older = bind.mainIsInstalled() && bind.mainIsInstalledLowerVersion();
+          showToast(older
+              ? (zh ? '安装版可能比当前版本旧。请检查两个版本是否一致。' : 'Check whether the installed and running versions match.')
+              : hint);
+          updateStatus();
+        },
+        child: Text(zh ? '后台连接异常 · 查看处理方法' : 'Background unavailable · Help',
+            style: TextStyle(fontSize: em, decoration: TextDecoration.underline)),
+      );
+    }
+    if (isWindows && _svcStopped.value && translate('Connect') == '连接') {
+      return Text(bind.isIncomingOnly() ? '已停止接收远控' : '接收已停，仅可主动连接',
+          style: TextStyle(fontSize: em));
+    }
     return Text(
       _svcStopped.value
           ? translate("Service is not running")
@@ -157,23 +191,37 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
     );
   }
 
-  updateStatus() async {
-    final status =
-        jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
-    final statusNum = status['status_num'] as int;
-    if (statusNum == 0) {
-      stateGlobal.svcStatus.value = SvcStatus.connecting;
-    } else if (statusNum == -1) {
-      stateGlobal.svcStatus.value = SvcStatus.notReady;
-    } else if (statusNum == 1) {
-      stateGlobal.svcStatus.value = SvcStatus.ready;
-    } else {
-      stateGlobal.svcStatus.value = SvcStatus.notReady;
-    }
-    _svcIsUsingPublicServer.value = await bind.mainIsUsingPublicServer();
+  Future<void> updateStatus() async {
+    if (_polling || !mounted) return;
+    _polling = true;
+    const timeout = Duration(seconds: 2);
     try {
-      stateGlobal.videoConnCount.value = status['video_conn_count'] as int;
-    } catch (_) {}
+      final raw = await bind.mainGetConnectStatus().timeout(timeout);
+      if (!mounted) return;
+      final status = jsonDecode(raw) as Map<String, dynamic>;
+      final number = status['status_num'] as int;
+      _health.sample(status['ipc_disconnected'] != true);
+      _ipcDisconnected.value = _health.unavailable;
+      stateGlobal.svcStatus.value = _health.unavailable
+          ? SvcStatus.notReady
+          : number == 1 ? SvcStatus.ready
+          : number == 0 ? SvcStatus.connecting : SvcStatus.notReady;
+      final count = status['video_conn_count'];
+      if (count is int) stateGlobal.videoConnCount.value = count;
+      try {
+        final usingPublic = await bind.mainIsUsingPublicServer().timeout(timeout);
+        if (mounted) _svcIsUsingPublicServer.value = usingPublic;
+      } catch (_) {
+        // The optional server guide is independent of background health.
+      }
+    } catch (_) {
+      if (!mounted) return;
+      _health.sample(false);
+      _ipcDisconnected.value = _health.unavailable;
+      if (_health.unavailable) stateGlobal.svcStatus.value = SvcStatus.notReady;
+    } finally {
+      _polling = false;
+    }
   }
 }
 
@@ -346,7 +394,7 @@ class _ConnectionPageState extends State<ConnectionPage>
       bool isViewCamera = false,
       bool isTerminal = false,
       bool isTcpTunneling = false}) {
-    var id = _idController.id;
+    final id = isWindows ? normalizeLanInput(_idController.id) : _idController.id;
     connect(context, id,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
@@ -377,7 +425,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                   translate(title),
                   style)
               : Text(translate(title), style: style),
-          proc: () => connect(context, _idController.id,
+          proc: () => connect(context, isWindows ? normalizeLanInput(_idController.id) : _idController.id,
               loginMethod: 'request-approval',
               isFileTransfer: isFileTransfer,
               isViewCamera: isViewCamera,

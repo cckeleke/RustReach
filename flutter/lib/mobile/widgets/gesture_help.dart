@@ -96,10 +96,10 @@ class _GestureHelpState extends State<GestureHelp> {
                     children: [
                       ToggleSwitch(
                         initialLabelIndex: _selectedIndex,
-                        activeFgColor: Colors.white,
-                        inactiveFgColor: Colors.white60,
-                        activeBgColor: [MyTheme.accent],
-                        inactiveBgColor: Theme.of(context).hintColor,
+                        activeFgColor: Theme.of(context).colorScheme.onPrimary,
+                        inactiveFgColor: Theme.of(context).colorScheme.onSurfaceVariant,
+                        activeBgColor: [Theme.of(context).colorScheme.primary],
+                        inactiveBgColor: Theme.of(context).colorScheme.surfaceContainerHighest,
                         totalSwitches: 2,
                         minWidth: 150,
                         fontSize: 15,
@@ -361,7 +361,6 @@ class GestureInfo extends StatelessWidget {
   final double width;
 
   final iconSize = 35.0;
-  final iconColor = MyTheme.accent;
 
   @override
   Widget build(BuildContext context) {
@@ -372,7 +371,7 @@ class GestureInfo extends StatelessWidget {
             Icon(
               icon,
               size: iconSize,
-              color: iconColor,
+              color: Theme.of(context).colorScheme.primary,
             ),
             SizedBox(height: 6),
             Text(fromText,

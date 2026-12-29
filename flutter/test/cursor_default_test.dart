@@ -1,12 +1,18 @@
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_custom_cursor/flutter_custom_cursor.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/generated_bridge.dart' show CursorShape;
+import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/native/custom_cursor.dart';
+import 'package:flutter_hbb/utils/image.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
+import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 // A file of its own: nothing else in this isolate has made the default cursor before the model.
@@ -20,10 +26,19 @@ class _Cursor extends CursorModel {
   bool get showsRemoteCursor => false;
 }
 
+class _Input extends Fake implements InputModel {
+  @override
+  final relativeMouseMode = true.obs;
+
+  @override
+  Future<void> moveMouse(double x, double y) async {}
+}
+
 class _FFI extends Fake implements FFI {
   _FFI() {
     ffiModel = FfiModel(WeakReference(this));
     cursorModel = _Cursor(this);
+    canvasModel = CanvasModel(WeakReference(this));
   }
   @override
   final SessionID sessionId = const Uuid().v4obj();
@@ -31,6 +46,10 @@ class _FFI extends Fake implements FFI {
   late final FfiModel ffiModel;
   @override
   late final CursorModel cursorModel;
+  @override
+  late final CanvasModel canvasModel;
+  @override
+  final InputModel inputModel = _Input();
 }
 
 String? _key(MouseCursor cursor) =>
@@ -62,5 +81,42 @@ void main() {
     expect(built, isNot(shown));
     expect(built, contains('_${kPreDefaultCursorId}_'));
     cursor.disposeImages();
+  });
+
+  testWidgets('game cursor paints a reported position independently of local movement',
+      (tester) async {
+    final ffi = _FFI();
+    final cursor = ffi.cursorModel;
+    await tester.pumpWidget(MaterialApp(
+      home: MultiProvider(
+        providers: [
+          ChangeNotifierProvider<CanvasModel>.value(value: ffi.canvasModel),
+          ChangeNotifierProvider<CursorModel>.value(value: cursor),
+        ],
+        child: Center(
+          child: SizedBox(
+            width: 320,
+            height: 180,
+            child: CursorPaint(
+                id: 'game', zoomCursor: false.obs, useReportedPosition: true),
+          ),
+        ),
+      ),
+    ));
+    final paint = find.byWidgetPredicate(
+        (widget) => widget is CustomPaint && widget.painter is ImagePainter);
+    expect(paint, findsNothing);
+
+    await cursor.updateCursorPosition({'x': '40', 'y': '55'}, 'game');
+    cursor.updateDisplayOriginWithCursor(10, 20, 90, 100);
+    await tester.pump();
+    expect(cursor.reportedCursorPosition, const Offset(30, 35));
+    expect(Offset(cursor.x, cursor.y), const Offset(80, 80));
+    expect(paint, findsOneWidget);
+    expect(tester.getSize(paint), const Size(320, 180));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    cursor.clear();
+    expect(cursor.reportedCursorPosition, isNull);
   });
 }

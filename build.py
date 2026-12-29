@@ -318,6 +318,8 @@ def linux_packaging_branch():
 
 def get_features(args):
     features = ['inline'] if not args.flutter else []
+    if os.environ.get('RUSTREACH_PERF_TEST') == '1':
+        features.append('perf-diagnostics')
     if args.hwcodec:
         features.append('hwcodec')
     if args.vram:

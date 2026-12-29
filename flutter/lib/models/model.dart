@@ -1,4 +1,7 @@
+import '../utils/session_duo.dart';
+import '../utils/connection_recovery.dart';
 import 'dart:async';
+import '../mobile/widgets/stream_size.dart';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -118,7 +121,7 @@ class FfiModel with ChangeNotifier {
   bool? _direct;
   bool _touchMode = false;
   late VirtualMouseMode virtualMouseMode;
-  Timer? _timer;
+  final _retry = ReconnectWindow();
   Timer? _restartReconnectDelayTimer;
   var _reconnects = 1;
   DateTime? _offlineReconnectStartTime;
@@ -126,6 +129,7 @@ class FfiModel with ChangeNotifier {
   bool _androidDocumentPickerInterruptedConnection = false;
   bool _viewOnly = false;
   bool _showMyCursor = false;
+  final duo = SessionDuo();
   WeakReference<FFI> parent;
   late final SessionID sessionId;
 
@@ -254,8 +258,9 @@ class FfiModel with ChangeNotifier {
     _secure = null;
     _direct = null;
     _inputBlocked = false;
-    _timer?.cancel();
-    _timer = null;
+    _retry.reset();
+    _reconnects = 1;
+    _offlineReconnectStartTime = null;
     _androidDocumentPickerActive = false;
     _androidDocumentPickerInterruptedConnection = false;
     resetRestartReconnectState();
@@ -346,6 +351,7 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'sync_platform_additions') {
         handlePlatformAdditions(evt, sessionId, peerId);
       } else if (name == 'connection_ready') {
+        _retry.cancel();
         setConnectionType(peerId, evt['secure'] == 'true',
             evt['direct'] == 'true', evt['stream_type'] ?? '');
         resetRestartReconnectState();
@@ -406,8 +412,13 @@ class FfiModel with ChangeNotifier {
         parent.target?.serverModel.setShowElevation(show);
       } else if (name == 'cancel_msgbox') {
         cancelMsgBox(evt, sessionId);
+      } else if (name == 'lan_switch_failed') {
+        showToast(translate('Connect') == '连接'
+            ? '未能启动局域网回连，当前连接已保留。请检查两端版本和本机接收端口。'
+            : 'LAN switch failed. Session kept open. Check both versions and the local listening port.');
       } else if (name == 'switch_back') {
         final peer_id = evt['peer_id'].toString();
+        if (!await canRequestSwitchSides()) return;
         await bind.sessionSwitchSides(sessionId: sessionId);
         closeConnection(id: peer_id);
       } else if (name == 'portable_service_running') {
@@ -895,6 +906,8 @@ class FfiModel with ChangeNotifier {
     final text = evt['text'];
     final link = evt['link'];
 
+    // A newer prompt (including authorization) supersedes an old countdown.
+    _retry.cancel();
     // The peer-gone detector reconnects under `restarting-show` rather than an error title, so
     // it needs naming here too. By its own title, not the type: an explicitly restarted remote
     // device reaches the same type from a path this change does not touch.
@@ -1068,6 +1081,17 @@ class FfiModel with ChangeNotifier {
   showMsgBox(SessionID sessionId, String type, String title, String text,
       String link, bool hasRetry, OverlayDialogManager dialogManager,
       {bool? hasCancel}) async {
+    _retry.cancel();
+    final desktopSession = parent.target?.connType == ConnType.defaultConn;
+    final bounded = desktopSession && _pi.isSet.isTrue &&
+        type == 'error' && title == 'Connection Error';
+    if (bounded && transientTransportFailure(text)) hasRetry = true;
+    if (desktopSession && stopsRemoteRetry(text)) hasRetry = false;
+    if (bounded && hasRetry) {
+      final delay = _retry.nextDelay();
+      hasRetry = delay != null;
+      if (delay != null) _reconnects = delay;
+    }
     final noteAllowed = parent.target != null &&
         allowAskForNoteAtEndOfConnection(parent.target, false) &&
         (title == "Connection Error" || type == "restarting");
@@ -1081,8 +1105,7 @@ class FfiModel with ChangeNotifier {
       if (noteAllowed && hasRetry) {
         final ffi = parent.target!;
         onSubmit = () async {
-          _timer?.cancel();
-          _timer = null;
+          _retry.reset();
           await showConnEndAuditDialogCloseCanceled(
               ffi: ffi, type: type, title: title, text: text);
           closeConnection();
@@ -1092,15 +1115,20 @@ class FfiModel with ChangeNotifier {
           hasCancel: hasCancel,
           reconnect: hasRetry ? reconnect : null,
           reconnectTimeout: hasRetry ? _reconnects : null,
-          onSubmit: onSubmit);
+          onSubmit: onSubmit ?? (bounded && hasRetry ? () {
+            _retry.reset();
+            closeConnection();
+          } : null));
     }
-    _timer?.cancel();
     if (hasRetry) {
-      _timer = Timer(Duration(seconds: _reconnects), () {
+      _retry.schedule(_reconnects, () {
+        final ffi = parent.target;
+        if (ffi == null || ffi.closed || ffi.sessionId != sessionId) return;
         reconnect(dialogManager, sessionId, false);
-      });
-      _reconnects *= 2;
+      }, bounded: bounded);
+      if (!bounded) _reconnects *= 2;
     } else {
+      _retry.reset();
       _reconnects = 1;
       _offlineReconnectStartTime = null;
     }
@@ -1119,6 +1147,7 @@ class FfiModel with ChangeNotifier {
 
   void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
       bool forceRelay) {
+    _retry.cancel();
     // Disable relative mouse mode before reconnecting to ensure cursor is released.
     parent.target?.inputModel.setRelativeMouseMode(false);
     _cancelPendingMonitorRestore();
@@ -1457,6 +1486,7 @@ class FfiModel with ChangeNotifier {
             () => parent.target?._applyPendingMonitorRestore());
       }
       if (displays.isNotEmpty) {
+        _retry.reset();
         _reconnects = 1;
         _offlineReconnectStartTime = null;
         resetRestartReconnectState();
@@ -1464,6 +1494,7 @@ class FfiModel with ChangeNotifier {
         isRefreshing = false;
       }
       Map<String, dynamic> features = json.decode(evt['features']);
+      _pi.features.explorerDrop = features['explorer_drop'] == true;
       _pi.features.privacyMode = features['privacy_mode'] == true;
       if (!isCache) {
         handleResolutions(peerId, evt["resolutions"]);
@@ -1849,6 +1880,7 @@ class FfiModel with ChangeNotifier {
       //
     }
     if (_viewOnly != value) {
+      if (!value) duo.reset();
       _viewOnly = value;
       notifyListeners();
     }
@@ -1856,6 +1888,7 @@ class FfiModel with ChangeNotifier {
 
   void setShowMyCursor(bool value) {
     if (_showMyCursor != value) {
+      if (!value) duo.reset();
       _showMyCursor = value;
       notifyListeners();
     }
@@ -1992,10 +2025,21 @@ class ImageModel with ChangeNotifier {
   decodeAndUpdate(int display, Uint8List rgba) async {
     final pid = parent.target?.id;
     final rect = parent.target?.ffiModel.pi.getDisplayRect(display);
+    // An in-flight scaled texture can arrive while returning to software rendering.
+    if (isWindows && rect != null && rgba.length < rect.width * rect.height * 4) {
+      return;
+    }
+    var width = rect?.width.toInt() ?? 0;
+    var height = rect?.height.toInt() ?? 0;
+    if (isAndroid && !isWeb) {
+      final size = mobileFrameSize(width, height, rgba.length);
+      if (size == null) return;
+      (width, height) = size;
+    }
     final image = await img.decodeImageFromPixels(
       rgba,
-      rect?.width.toInt() ?? 0,
-      rect?.height.toInt() ?? 0,
+      width,
+      height,
       isWeb | isWindows | isLinux
           ? ui.PixelFormat.rgba8888
           : ui.PixelFormat.bgra8888,
@@ -3213,6 +3257,14 @@ class CursorModel with ChangeNotifier {
   double get x => _x - _displayOriginX;
   double get y => _y - _displayOriginY;
 
+  Offset? _reportedCursorPosition;
+  Offset? get reportedCursorPosition {
+    final position = _reportedCursorPosition;
+    return position == null
+        ? null
+        : position - Offset(_displayOriginX, _displayOriginY);
+  }
+
   double get devicePixelRatio => parent.target!.canvasModel.devicePixelRatio;
 
   Offset get offset => Offset(_x, _y);
@@ -3834,6 +3886,7 @@ class CursorModel with ChangeNotifier {
     }
     _x = double.parse(evt['x']);
     _y = double.parse(evt['y']);
+    _reportedCursorPosition = Offset(_x, _y);
     try {
       RemoteCursorMovedState.find(id).value = true;
     } catch (e) {
@@ -3865,6 +3918,7 @@ class CursorModel with ChangeNotifier {
   }
 
   clear() {
+    _reportedCursorPosition = null;
     _x = -10000;
     _x = -10000;
     _image = null;
@@ -3912,6 +3966,8 @@ class QualityMonitorData {
   String? targetBitrate;
   String? codecFormat;
   String? chroma;
+  Map<String, dynamic> decodeUs = const {};
+  Map<String, dynamic> videoRates = const {};
 }
 
 class QualityMonitorModel with ChangeNotifier {
@@ -3923,6 +3979,21 @@ class QualityMonitorModel with ChangeNotifier {
 
   bool get show => _show;
   QualityMonitorData get data => _data;
+
+  String get decodeLatency {
+    final pi = parent.target?.ffiModel.pi;
+    if (pi == null || _data.decodeUs.isEmpty) return '—';
+    String value(int index) {
+      final us = _data.decodeUs[index.toString()];
+      return us is num && us.isFinite && us >= 0
+          ? '${(us / 1000).toStringAsFixed(1)} ms'
+          : '—';
+    }
+
+    if (pi.currentDisplay != kAllDisplayValue) return value(pi.currentDisplay);
+    if (pi.displays.isEmpty) return '—';
+    return List.generate(pi.displays.length, value).join(' / ');
+  }
 
   // Only a WebRTC session on the web names its transport here: web has no
   // session tab to show it on (the desktop tab's tooltip already does), and
@@ -3954,11 +4025,17 @@ class QualityMonitorModel with ChangeNotifier {
 
   updateQualityStatus(Map<String, dynamic> evt) {
     try {
+      final decode = evt['decode_us'];
+      if (decode is String && decode.isNotEmpty) {
+        _data.decodeUs = jsonDecode(decode) as Map<String, dynamic>;
+      }
       if (evt.containsKey('speed') && (evt['speed'] as String).isNotEmpty) {
         _data.speed = evt['speed'];
       }
       if (evt.containsKey('fps') && (evt['fps'] as String).isNotEmpty) {
         final fps = jsonDecode(evt['fps']) as Map<String, dynamic>;
+        // Network-only messages also carry an empty FPS map.
+        if (decode is String && decode.isNotEmpty) _data.videoRates = fps;
         final pi = parent.target?.ffiModel.pi;
         if (pi != null) {
           final currentDisplay = pi.currentDisplay;
@@ -4146,6 +4223,7 @@ class FFI {
     int? display,
     List<int>? displays,
     String loginMethod = '',
+    StreamEventHandler? inlineFileEvents,
   }) {
     closed = false;
     if (isMobile) mobileReset();
@@ -4256,7 +4334,9 @@ class FFI {
       return;
     }
 
-    final cb = ffiModel.startEventListener(sessionId, id);
+    final cb = isFileTransfer && inlineFileEvents != null
+        ? inlineFileEvents
+        : ffiModel.startEventListener(sessionId, id);
 
     imageModel.updateUserTextureRender();
     final hasGpuTextureRender = bind.mainHasGpuTextureRender();
@@ -4528,6 +4608,7 @@ class Resolution {
 }
 
 class Features {
+  bool explorerDrop = false;
   bool privacyMode = false;
 }
 

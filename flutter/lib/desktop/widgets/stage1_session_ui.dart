@@ -4,6 +4,7 @@ import '../../common.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
 import 'stage1_home_style.dart';
+import 'session_curves.dart';
 import 'stage1_settings_panel.dart';
 import 'stage1_toolbar_style.dart';
 
@@ -29,18 +30,7 @@ class Stage1SessionToolbar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final horizontal = axis == Axis.horizontal;
-    final line = Stage1ToolbarStyle.line(context);
-    return Theme(
-      data: Stage1ToolbarStyle.theme(context),
-      child: Material(
-        color: Stage1HomeStyle.surface(context).withOpacity(.96),
-        shadowColor: const Color(0x55202949),
-        surfaceTintColor: Colors.transparent,
-        elevation: 5,
-        shape: RoundedRectangleBorder(
-          borderRadius: Stage1ToolbarStyle.radius,
-          side: BorderSide(color: line),
-        ),
+    return Stage1ToolbarSurface(
         child: Padding(
           padding: EdgeInsets.symmetric(
             horizontal: horizontal ? 7.5 : 4.5,
@@ -69,6 +59,29 @@ class Stage1SessionToolbar extends StatelessWidget {
             ],
           ),
         ),
+    );
+  }
+}
+
+class Stage1ToolbarSurface extends StatelessWidget {
+  const Stage1ToolbarSurface({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final line = Stage1ToolbarStyle.line(context);
+    return Theme(
+      data: Stage1ToolbarStyle.theme(context),
+      child: Material(
+        color: Stage1HomeStyle.surface(context).withOpacity(.96),
+        shadowColor: const Color(0x55202949),
+        surfaceTintColor: Colors.transparent,
+        elevation: 5,
+        shape: RoundedRectangleBorder(
+          borderRadius: Stage1ToolbarStyle.radius,
+          side: BorderSide(color: line),
+        ),
+        child: child,
       ),
     );
   }
@@ -163,48 +176,57 @@ class _Stage1FloatingToolbarState extends State<Stage1FloatingToolbar> {
       );
 
   Widget _controls(BuildContext context) => Material(
+        key: const ValueKey('session-toolbar-controls'),
         color: Stage1HomeStyle.surface(context),
+        surfaceTintColor: Colors.transparent,
+        shadowColor: const Color(0x55202949),
+        clipBehavior: Clip.antiAlias,
         elevation: 2,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(5),
+          borderRadius: widget.collapsed
+              ? BorderRadius.circular(12)
+              : const BorderRadius.vertical(bottom: Radius.circular(12)),
           side: BorderSide(color: Stage1ToolbarStyle.line(context)),
         ),
-        child: IconTheme(
-          data: IconThemeData(color: Theme.of(context).colorScheme.onSurfaceVariant),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              MouseRegion(
-                cursor: SystemMouseCursors.move,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onPanStart: _dragStart,
-                  onPanUpdate: _dragUpdate,
-                  onPanEnd: (_) => _dragEnd(),
-                  onPanCancel: _dragEnd,
-                  child: const SizedBox(
-                    key: ValueKey('session-toolbar-drag-grip'),
-                    width: 24,
-                    height: 24,
-                    child: Icon(Icons.drag_handle, size: 16),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(6, widget.collapsed ? 0 : 4, 6, 0),
+          child: IconTheme(
+            data: IconThemeData(color: Stage1HomeStyle.secondaryText(context)),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                MouseRegion(
+                  cursor: SystemMouseCursors.move,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onPanStart: _dragStart,
+                    onPanUpdate: _dragUpdate,
+                    onPanEnd: (_) => _dragEnd(),
+                    onPanCancel: _dragEnd,
+                    child: const SizedBox(
+                      key: ValueKey('session-toolbar-drag-grip'),
+                      width: 24,
+                      height: 24,
+                      child: Icon(Icons.drag_handle, size: 16),
+                    ),
                   ),
                 ),
-              ),
-              _control(
-                context,
-                widget.fullscreen
-                    ? Icons.fullscreen_exit_rounded
-                    : Icons.fullscreen_rounded,
-                widget.fullscreen ? 'Exit Fullscreen' : 'Fullscreen',
-                widget.onToggleFullscreen,
-              ),
-              _control(
-                context,
-                widget.collapsed ? Icons.expand_more : Icons.expand_less,
-                widget.collapsed ? 'Show Toolbar' : 'Hide Toolbar',
-                widget.onToggle,
-              ),
-            ],
+                _control(
+                  context,
+                  widget.fullscreen
+                      ? Icons.fullscreen_exit_rounded
+                      : Icons.fullscreen_rounded,
+                  widget.fullscreen ? 'Exit Fullscreen' : 'Fullscreen',
+                  widget.onToggleFullscreen,
+                ),
+                _control(
+                  context,
+                  widget.collapsed ? Icons.expand_more : Icons.expand_less,
+                  widget.collapsed ? 'Show Toolbar' : 'Hide Toolbar',
+                  widget.onToggle,
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -215,16 +237,21 @@ class _Stage1FloatingToolbarState extends State<Stage1FloatingToolbar> {
         child: CustomSingleChildLayout(
           key: _viewport,
           delegate: _FloatingToolbarLayout(_anchor),
-          child: Column(
+          child: Stack(
             key: _group,
-            mainAxisSize: MainAxisSize.min,
+            alignment: Alignment.bottomCenter,
+            clipBehavior: Clip.none,
             children: [
+              // Only the flat lip sits behind the bar. Keep all three hit targets clear.
+              _controls(context),
               Visibility(
                 visible: !widget.collapsed,
                 maintainState: true,
-                child: widget.bar,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 24),
+                  child: widget.bar,
+                ),
               ),
-              _controls(context),
             ],
           ),
         ),
@@ -313,6 +340,34 @@ class Stage1ViewScale extends StatelessWidget {
                     onChanged: onChanged,
                   )),
             ])));
+  }
+}
+
+class Stage1DisplayStrip extends StatelessWidget {
+  const Stage1DisplayStrip({super.key, required this.count, required this.current,
+    required this.allowAll, required this.onSelected});
+
+  final int count, current;
+  final bool allowAll;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget button(int i) {
+      final all = i == kAllDisplayValue;
+      return Stage1ToolbarButton(
+        topLevel: false,
+        glyph: Stage1ToolbarGlyph.screen,
+        tooltip: all ? translate('All monitors') : "${translate('Monitor')} ${i + 1}",
+        label: all ? (translate('Connect') == '连接' ? '全部' : translate('All monitors')) : '${i + 1}',
+        active: current == i,
+        onPressed: () => onSelected(i),
+      );
+    }
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      for (var i = 0; i < count; i++) button(i),
+      if (allowAll && count > 1) button(kAllDisplayValue),
+    ]);
   }
 }
 
@@ -448,10 +503,14 @@ class Stage1SessionQualityMonitor extends StatefulWidget {
     required this.model,
     required this.onHide,
     this.movable = false,
+    this.graphsEnabled = false,
+    this.touch = false,
   });
 
   final QualityMonitorModel model;
   final bool movable;
+  final bool graphsEnabled;
+  final bool touch;
   final VoidCallback onHide;
 
   @override
@@ -462,25 +521,32 @@ class Stage1SessionQualityMonitor extends StatefulWidget {
 class _Stage1SessionQualityMonitorState
     extends State<Stage1SessionQualityMonitor> {
   bool _expanded = false;
+  bool _curves = false;
+
+  @override
+  void didUpdateWidget(Stage1SessionQualityMonitor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.graphsEnabled || oldWidget.model != widget.model) _curves = false;
+  }
 
   String _value(String? value, [String unit = '']) =>
       value == null || value.isEmpty ? '-' : '$value$unit';
 
-  static const _muted = Color(0xffc3cee8);
-  static const _signal = Color(0xff74edcc);
-  static const _glass = Color(0xe0101932);
-  static const _shape = RoundedRectangleBorder(
-    borderRadius: BorderRadius.all(Radius.circular(10)),
-    side: BorderSide(color: Color(0x1affffff)),
+  Color get _muted => Stage1HomeStyle.secondaryText(context);
+  Color get _signal => Stage1HomeStyle.accent(context);
+  Color get _glass => Stage1HomeStyle.surface(context).withOpacity(.97);
+  RoundedRectangleBorder get _shape => RoundedRectangleBorder(
+    borderRadius: Stage1ToolbarStyle.radius,
+    side: BorderSide(color: Stage1HomeStyle.line(context)),
   );
 
-  Widget _detail(String label, String value) => Padding(
+  Widget _detail(String label, String value, {int labelFlex = 1}) => Padding(
         padding: EdgeInsets.symmetric(
-            vertical: MediaQuery.textScalerOf(context).scale(12) >= 16 ? 1 : 3),
+            vertical: MediaQuery.textScalerOf(context).scale(12) >= 16 ? 1 : 2),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: Text(label, style: const TextStyle(color: _muted))),
+            Expanded(flex: labelFlex, child: Text(label, style: TextStyle(color: _muted))),
             const SizedBox(width: 7),
             Expanded(flex: 2, child: Text(value, textAlign: TextAlign.end)),
           ],
@@ -489,7 +555,7 @@ class _Stage1SessionQualityMonitorState
 
   TextStyle? _textStyle(BuildContext context) =>
       Theme.of(context).textTheme.bodySmall?.copyWith(
-          color: Colors.white,
+          color: Theme.of(context).colorScheme.onSurface,
           fontSize: 12,
           height: 1.45,
           fontFeatures: const [FontFeature.tabularFigures()]);
@@ -497,6 +563,7 @@ class _Stage1SessionQualityMonitorState
   Widget _details(QualityMonitorModel model, bool zh) {
     final session = model.parent.target;
     final camera = session?.connType == ConnType.viewCamera;
+    final graphs = widget.graphsEnabled && !widget.touch && !camera;
     final pi = session?.ffiModel.pi;
     final displays = pi?.getCurDisplays() ?? const <Display>[];
     final all = pi?.currentDisplay == kAllDisplayValue;
@@ -506,51 +573,79 @@ class _Stage1SessionQualityMonitorState
         d.width > 0 && d.height > 0 ? '${d.width} × ${d.height}' : '-';
     return Material(
       color: _glass,
+      elevation: 4,
+      shadowColor: const Color(0x47202949),
+      surfaceTintColor: Colors.transparent,
       textStyle: _textStyle(context),
       shape: _shape,
       clipBehavior: Clip.antiAlias,
       child: SingleChildScrollView(
         primary: false,
-        padding: const EdgeInsets.fromLTRB(13, 11, 13, 11),
+        padding: const EdgeInsets.fromLTRB(13, 8, 13, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (!camera)
-              _detail(
-                  screen,
-                  displays.isEmpty
-                      ? '-'
-                      : all
-                          ? '${zh ? '全部屏幕' : translate('All screens')} (${displays.length})'
-                          : '$screen ${pi!.currentDisplay + 1}'),
-            if (all && displays.isNotEmpty)
-              for (final (index, display) in displays.indexed)
+            if (graphs && _curves)
+              SessionCurves(model: model, zh: zh)
+            else ...[
+              if (!camera)
                 _detail(
-                    '${camera ? translate('Resolution') : screen} ${index + 1}',
-                    resolution(display))
-            else
-              _detail(translate('Resolution'),
-                  displays.isEmpty ? '-' : resolution(displays.first)),
-            _detail(zh ? '视频编码' : translate('Codec'), _value(data.codecFormat)),
-            _detail(translate('Speed'), _value(data.speed)),
-            _detail(zh ? '目标码率' : translate('Target Bitrate'),
-                _value(data.targetBitrate, 'kb')),
-            _detail(zh ? '色度' : translate('Chroma'), _value(data.chroma)),
+                    screen,
+                    displays.isEmpty
+                        ? '-'
+                        : all
+                            ? '${zh ? '全部屏幕' : translate('All screens')} (${displays.length})'
+                            : '$screen ${pi!.currentDisplay + 1}'),
+              if (all && displays.isNotEmpty)
+                for (final (index, display) in displays.indexed)
+                  _detail(
+                      '${camera ? translate('Resolution') : screen} ${index + 1}',
+                      resolution(display))
+              else
+                _detail(translate('Resolution'),
+                    displays.isEmpty ? '-' : resolution(displays.first)),
+              if (widget.touch && !camera && session?.imageModel.image != null)
+                _detail(zh ? '收到的画面' : 'Received video',
+                    '${session!.imageModel.image!.width} × ${session.imageModel.image!.height}'),
+              _detail(zh ? '视频编码' : translate('Codec'), _value(data.codecFormat)),
+              _detail(zh ? '解码延迟' : 'Decode latency', model.decodeLatency,
+                  labelFlex: zh ? 1 : 3),
+              _detail(translate('Speed'), _value(data.speed)),
+              _detail(zh ? '目标码率' : translate('Target Bitrate'),
+                  _value(data.targetBitrate, 'kb')),
+              _detail(zh ? '色度' : translate('Chroma'), _value(data.chroma)),
+            ],
             const SizedBox(height: 7),
-            TextButton(
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                minimumSize: const Size(0, 28),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                backgroundColor: const Color(0x18ffffff),
-                foregroundColor: Colors.white,
-                textStyle: _textStyle(context),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8)),
-              ),
-              onPressed: widget.onHide,
-              child: Text(zh ? '隐藏性能信息' : translate('Close')),
-            ),
+            Row(children: [
+              if (graphs) ...[
+                Expanded(child: TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 28),
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    foregroundColor: _signal,
+                    textStyle: _textStyle(context),
+                  ),
+                  onPressed: () => setState(() => _curves = !_curves),
+                  child: Text(_curves ? (zh ? '返回详情' : 'Details') : (zh ? '性能曲线' : 'Graphs')),
+                )),
+                const SizedBox(width: 6),
+              ],
+              Expanded(child: TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    minimumSize: const Size(0, 28),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    backgroundColor: _signal.withOpacity(.10),
+                    foregroundColor: _signal,
+                    textStyle: _textStyle(context),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8)),
+                  ),
+                  onPressed: widget.onHide,
+                  child: Text(zh ? '隐藏性能信息' : translate('Close')),
+                )),
+            ]),
           ],
         ),
       ),
@@ -558,21 +653,28 @@ class _Stage1SessionQualityMonitorState
   }
 
   Widget _summary(QualityMonitorModel model, bool zh,
-      GestureDragUpdateCallback? onMove) {
+      bool opensDown) {
     final data = model.data;
     final path = model.connectionPath;
     final direct = model.parent.target?.ffiModel.direct;
     final color = direct == null ? _muted : _signal;
+    void toggle() => setState(() {
+      _expanded = !_expanded;
+      if (!_expanded) _curves = false;
+    });
     return Material(
       color: _glass,
+      elevation: 4,
+      shadowColor: const Color(0x47202949),
+      surfaceTintColor: Colors.transparent,
       textStyle: _textStyle(context),
       shape: _shape,
       clipBehavior: Clip.antiAlias,
-      child: Row(children: [
-        Expanded(
+      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        Flexible(
             child: InkWell(
-          onTap: () => setState(() => _expanded = !_expanded),
-          hoverColor: const Color(0x33081435),
+          onTap: toggle,
+          hoverColor: Colors.transparent,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(11, 7, 0, 7),
             child: Wrap(
@@ -583,23 +685,32 @@ class _Stage1SessionQualityMonitorState
                 Icon(Icons.signal_cellular_alt, size: 15, color: color),
                 Text(zh && direct != null ? (direct ? '直连' : '中继') : path,
                     style: TextStyle(color: color)),
-                const SizedBox(
+                SizedBox(
                     height: 12,
-                    child: VerticalDivider(width: 1, color: Color(0x36ffffff))),
+                    child: VerticalDivider(width: 1, color: Stage1HomeStyle.line(context))),
                 Text(_value(data.delay, 'ms')),
                 Text('${_value(data.fps)} FPS'),
-                Icon(_expanded ? Icons.expand_more : Icons.expand_less,
-                    size: 15, color: _muted),
               ],
             ),
           ),
         )),
+        InkWell(
+          key: const ValueKey('quality-monitor-toggle'),
+          onTap: toggle,
+          borderRadius: BorderRadius.circular(6),
+          hoverColor: _signal.withOpacity(.10),
+          child: SizedBox.square(
+            dimension: widget.touch ? 36 : 24,
+            child: Icon(_expanded != opensDown ? Icons.expand_more : Icons.expand_less,
+                size: 15, color: _muted),
+          ),
+        ),
         Tooltip(
           message: translate('Close'),
           child: TextButton(
             onPressed: widget.onHide,
             style: ButtonStyle(
-              fixedSize: const MaterialStatePropertyAll(Size(28, 28)),
+              fixedSize: WidgetStatePropertyAll(widget.touch ? const Size(44, 48) : const Size(28, 28)),
               minimumSize: const MaterialStatePropertyAll(Size.zero),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               padding: const MaterialStatePropertyAll(EdgeInsets.zero),
@@ -620,19 +731,15 @@ class _Stage1SessionQualityMonitorState
                 return Colors.transparent;
               }),
             ),
-            child: const Icon(Icons.close, size: 15, color: _muted),
+            child: Icon(Icons.close, size: 15, color: _muted),
           ),
         ),
-        if (onMove != null)
+        if (widget.movable)
           MouseRegion(
             cursor: SystemMouseCursors.move,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onPanUpdate: onMove,
-              child: const SizedBox.square(
-                dimension: 30,
-                child: Icon(Icons.open_with, size: 16, color: _muted),
-              ),
+            child: SizedBox.square(
+              dimension: widget.touch ? 44 : 30,
+              child: Icon(Icons.open_with, size: 16, color: _muted),
             ),
           ),
       ]),
@@ -647,72 +754,126 @@ class _Stage1SessionQualityMonitorState
           if (!model.show) return const SizedBox.shrink();
           final zh = translate('Connect') == '连接';
           final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
-          Widget panel(GestureDragUpdateCallback? onMove) => SizedBox(
-            width: ((zh ? 230 : 294) * scale).clamp(230.0, 360.0) +
-                (widget.movable ? 30 : 0),
-            child: Listener(
-              behavior: HitTestBehavior.opaque,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
+          final width = ((zh ? 230 : 294) * scale).clamp(230.0, 360.0);
+          if (!widget.movable) {
+            return SizedBox(
+              width: width,
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
                   if (_expanded) ...[
                     Flexible(child: _details(model, zh)),
                     const SizedBox(height: 7),
                   ],
-                  _summary(model, zh, onMove),
-                ],
+                  _summary(model, zh, false),
+                ]),
               ),
-            ),
-          );
-
-          if (!widget.movable) return panel(null);
-          return LayoutBuilder(builder: (context, constraints) {
-            final viewport = constraints.biggest;
-            return CustomSingleChildLayout(
-              delegate: _QualityMonitorPosition(_offset),
-              child: Builder(builder: (panelContext) {
-                return panel((details) {
-                  final size = panelContext.size;
-                  if (size == null) return;
-                  setState(() {
-                    _offset = _QualityMonitorPosition.clampOffset(
-                        viewport, size,
-                        _QualityMonitorPosition.clampOffset(
-                                viewport, size, _offset) +
-                            details.delta);
-                  });
-                });
-              }),
             );
-          });
+          }
+          return CustomMultiChildLayout(
+            key: _viewport,
+            delegate: _QualityMonitorPosition(_anchor, widget.touch ? 284 : width + 30, _direction),
+            children: [
+              LayoutId(
+                id: _MonitorPart.summary,
+                child: GestureDetector(
+                  key: _summaryKey,
+                  behavior: HitTestBehavior.opaque,
+                  onPanStart: (event) => _grab = event.localPosition,
+                  onPanUpdate: _move,
+                  child: _summary(model, zh, _expanded && _opensDown),
+                ),
+              ),
+              if (_expanded)
+                LayoutId(
+                  id: _MonitorPart.details,
+                  child: Listener(
+                    behavior: HitTestBehavior.opaque,
+                    child: _details(model, zh),
+                  ),
+                ),
+            ],
+          );
         },
       );
 
-  Offset _offset = Offset.zero;
+  final _viewport = GlobalKey();
+  final _summaryKey = GlobalKey();
+  bool _opensDown = false;
+
+  void _direction(bool down) {
+    if (down == _opensDown) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _expanded && down != _opensDown) {
+        setState(() => _opensDown = down);
+      }
+    });
+  }
+
+  Offset _grab = Offset.zero;
+  // Fractions of available travel preserve the chosen edge on resize.
+  late Offset _anchor = widget.touch ? const Offset(1, 0) : const Offset(0, 1);
+
+  void _move(DragUpdateDetails event) {
+    final box = _viewport.currentContext!.findRenderObject()! as RenderBox;
+    final summary = _summaryKey.currentContext!.size!;
+    final point = box.globalToLocal(event.globalPosition) - _grab;
+    double fraction(double value, double range, double previous) =>
+        range <= 0 ? previous : (value / range).clamp(0.0, 1.0);
+    setState(() {
+      _anchor = Offset(
+        fraction(point.dx, box.size.width - summary.width, _anchor.dx),
+        fraction(point.dy, box.size.height - summary.height, _anchor.dy),
+      );
+    });
+  }
 }
 
-class _QualityMonitorPosition extends SingleChildLayoutDelegate {
-  const _QualityMonitorPosition(this.offset);
+enum _MonitorPart { summary, details }
 
-  final Offset offset;
+class _QualityMonitorPosition extends MultiChildLayoutDelegate {
+  _QualityMonitorPosition(this.anchor, this.width, this.onDirection);
 
-  static Offset clampOffset(Size viewport, Size child, Offset offset) {
-    final bounds = Offset(
-        viewport.width - child.width, viewport.height - child.height);
-    return Offset(offset.dx.clamp(0.0, bounds.dx),
-        offset.dy.clamp(-bounds.dy, 0.0));
+  final ValueChanged<bool> onDirection;
+
+  final Offset anchor;
+  final double width;
+
+  @override
+  void performLayout(Size size) {
+    final constraints = BoxConstraints(
+      maxHeight: size.height,
+      maxWidth: size.width,
+    ).tighten(width: width);
+    final summary = layoutChild(_MonitorPart.summary, constraints);
+    final origin = Offset(
+      (size.width - summary.width) * anchor.dx,
+      (size.height - summary.height) * anchor.dy,
+    );
+    positionChild(_MonitorPart.summary, origin);
+    if (!hasChild(_MonitorPart.details)) return;
+
+    const gap = 7.0;
+    final above = origin.dy;
+    final below = size.height - origin.dy - summary.height;
+    // Measure once against the larger side. The scroll view only shrinks
+    // when neither side can contain the complete details.
+    final space = above > below ? above : below;
+    final details = layoutChild(
+      _MonitorPart.details,
+      constraints.copyWith(maxHeight: (space - gap).clamp(0.0, size.height)),
+    );
+    final down = above < details.height + gap && below > above;
+    onDirection(down);
+    final y = down
+        ? origin.dy + summary.height + gap
+        : origin.dy - gap - details.height;
+    final x = origin.dx + (summary.width - details.width) / 2;
+    positionChild(_MonitorPart.details,
+        Offset(x.clamp(0.0, size.width - details.width), y));
   }
 
   @override
-  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
-      constraints.loosen();
-
-  @override
-  Offset getPositionForChild(Size size, Size childSize) =>
-      Offset(0, size.height - childSize.height) +
-      clampOffset(size, childSize, offset);
-
-  @override
   bool shouldRelayout(_QualityMonitorPosition oldDelegate) =>
-      offset != oldDelegate.offset;
+      anchor != oldDelegate.anchor || width != oldDelegate.width;
 }

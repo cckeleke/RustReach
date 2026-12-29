@@ -38,6 +38,8 @@ pub type Children = Arc<Mutex<(bool, HashMap<(String, String), Child>)>>;
 #[derive(Clone, Debug, Serialize)]
 pub struct UiStatus {
     pub status_num: i32,
+    #[cfg(windows)]
+    pub ipc_disconnected: bool,
     #[cfg(not(feature = "flutter"))]
     pub key_confirmed: bool,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -58,6 +60,8 @@ pub struct LoginDeviceInfo {
 lazy_static::lazy_static! {
     static ref UI_STATUS : Arc<Mutex<UiStatus>> = Arc::new(Mutex::new(UiStatus{
         status_num: 0,
+        #[cfg(windows)]
+        ipc_disconnected: false,
         #[cfg(not(feature = "flutter"))]
         key_confirmed: false,
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1418,6 +1422,8 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
     loop {
         if let Ok(mut c) = ipc::connect(1000, "").await {
             let mut timer = crate::rustdesk_interval(time::interval(time::Duration::from_secs(1)));
+            let watch_status = cfg!(all(windows, feature = "flutter")) && reconnect && !is_cm;
+            let mut last_status = time::Instant::now();
             loop {
                 tokio::select! {
                     res = c.next() => {
@@ -1453,6 +1459,7 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                 video_conn_count = n;
                             }
                             Ok(Some(ipc::Data::OnlineStatus(Some((mut x, _c))))) => {
+                                last_status = time::Instant::now();
                                 if x > 0 {
                                     x = 1
                                 }
@@ -1462,6 +1469,8 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                 }
                                 *UI_STATUS.lock().unwrap() = UiStatus {
                                     status_num: x as _,
+                                    #[cfg(windows)]
+                                    ipc_disconnected: false,
                                     #[cfg(not(feature = "flutter"))]
                                     key_confirmed: _c,
                                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1492,15 +1501,31 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                         allow_err!(c.send(&data).await);
                     }
                     _ = timer.tick() => {
-                        c.send(&ipc::Data::OnlineStatus(None)).await.ok();
-                        c.send(&ipc::Data::Options(None)).await.ok();
-                        c.send(&ipc::Data::Config(("id".to_owned(), None))).await.ok();
-                        c.send(&ipc::Data::Config(("temporary-password".to_owned(), None))).await.ok();
-                        #[cfg(feature = "flutter")]
-                        c.send(&ipc::Data::VideoConnCount(None)).await.ok();
-                        c.send(&ipc::Data::ControlPermissionsRemoteModify(None)).await.ok();
-                        #[cfg(target_os = "windows")]
-                        c.send(&ipc::Data::FileTransferEnabledState(None)).await.ok();
+                        // A pipe can remain open while the background process stops responding.
+                        // Only the ordinary desktop status reader should reopen it.
+                        if watch_status && last_status.elapsed() >= time::Duration::from_secs(5) {
+                            log::warn!("No background status for 5s, refreshing IPC");
+                            break;
+                        }
+                        let poll = async {
+                            let sent = c.send(&ipc::Data::OnlineStatus(None)).await.is_ok();
+                            c.send(&ipc::Data::Options(None)).await.ok();
+                            c.send(&ipc::Data::Config(("id".to_owned(), None))).await.ok();
+                            c.send(&ipc::Data::Config(("temporary-password".to_owned(), None))).await.ok();
+                            #[cfg(feature = "flutter")]
+                            c.send(&ipc::Data::VideoConnCount(None)).await.ok();
+                            c.send(&ipc::Data::ControlPermissionsRemoteModify(None)).await.ok();
+                            #[cfg(target_os = "windows")]
+                            c.send(&ipc::Data::FileTransferEnabledState(None)).await.ok();
+                            sent
+                        };
+                        if watch_status {
+                            if !matches!(time::timeout(time::Duration::from_secs(3), poll).await, Ok(true)) {
+                                break;
+                            }
+                        } else {
+                            let _ = poll.await;
+                        }
                     }
                 }
             }
@@ -1514,6 +1539,8 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
         }
         *UI_STATUS.lock().unwrap() = UiStatus {
             status_num: -1,
+            #[cfg(windows)]
+            ipc_disconnected: true,
             #[cfg(not(feature = "flutter"))]
             key_confirmed,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

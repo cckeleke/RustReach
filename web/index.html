@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>RustReach 网页远控</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./main.mjs"></script>
+</head>
+<body>
+  <header class="titlebar"><span class="shell-brand"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="1" y="1" width="22" height="22" rx="6" fill="#5359e9"/><path fill="white" d="m4 12 6-6v4h4V6l6 6-6 6v-4h-4v4z"/></svg></span><strong>RustReach</strong><span class="title-separator" aria-hidden="true"></span><span class="title-caption">网页远控</span><button id="theme" type="button" title="切换深浅色" aria-label="切换深浅色"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20.9 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 10.9 11Z"/></svg></button></header>
+  <div id="web-shell" class="web-shell"><aside class="sidebar" aria-label="导航"><button class="nav-menu" id="nav-menu" type="button" title="折叠或展开导航" aria-label="折叠或展开导航" aria-controls="nav-links" aria-expanded="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button><nav id="nav-links"><button class="nav-button" type="button" title="我的设备" data-page="home" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="#8396cc" d="M10 15h4v5h4v1H6v-1h4z"/><rect x="1" y="3" width="22" height="15" rx="3" fill="#5964e7"/><rect x="3" y="5" width="18" height="10.5" rx="1.4" fill="#92ccff"/><path fill="#6385fa" d="M3 14q10-1 18-9v10.5H3Z"/></svg><span>我的设备</span></button><button class="nav-button" type="button" title="最近连接" data-page="recent" ><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#32b6c1"/><circle cx="12" cy="12" r="8" fill="#aff3ea"/><path d="M12 6v7l4 2" fill="none" stroke="#198297" stroke-width="2" stroke-linecap="round"/></svg><span>最近连接</span></button><button class="nav-button" type="button" title="文件传输" data-page="files" disabled aria-describedby="files-hint"><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="#ec962a" d="M1 6q0-2 2-2h6l3 3h9q2 0 2 2v9H1z"/><rect x="3" y="8" width="18" height="8" fill="#fff4ca"/><rect x="1" y="9" width="22" height="12" rx="2" fill="#ffc24c"/><path fill="#ffd460" d="M1 11q0-2 2-2h18q2 0 2 2v1L1 19Z"/></svg><span>文件传输</span></button><button class="nav-button" type="button" title="远程协助" data-page="help" ><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="#835be0" d="M2 5q0-2 2-2h16q2 0 2 2v12q0 2-2 2h-7l-6 4v-4H4q-2 0-2-2Z"/><path fill="#b092ff" d="M2 5q0-2 2-2h16q2 0 2 2v2L2 16Z"/><path fill="none" stroke="white" stroke-width="2" stroke-linecap="round" d="M8 11h8m-3-3 3 3-3 3"/></svg><span>远程协助</span></button><button class="nav-button" type="button" title="设置" data-page="settings" ><svg aria-hidden="true" viewBox="0 0 24 24"><path fill="#7a8bac" d="M10 1h4l1 3 2 1 3-1 2 4-2 2v4l2 2-2 4-3-1-2 1-1 3h-4l-1-3-2-1-3 1-2-4 2-2v-4L2 8l2-4 3 1 2-1z"/><circle fill="#c7daff" cx="12" cy="12" r="6"/><circle fill="#488af4" cx="12" cy="12" r="4"/></svg><span>设置</span></button></nav><small id="files-hint" class="sidebar-note">文件传输由 Windows 客户端提供</small></aside><main>
+    <section class="connect" data-panel="home" aria-labelledby="heading"><div class="web-hero"><div><h1 id="heading">我的设备</h1><p>连接同一局域网里的 Windows 电脑。</p></div><div class="device-art" aria-hidden="true"><svg class="art" aria-hidden="true" viewBox="0 0 430 146" preserveAspectRatio="none">
+   <rect width="430" height="146" fill="#e9ecff"/>
+   <path d="M128 146C225 115 209 18 335 0H430V146Z" fill="#dce1ff"/>
+   <circle cx="372" cy="26" r="84" fill="#fff" opacity=".22"/>
+   <svg x="221" y="0" width="190" height="146" viewBox="0 0 180 140"><rect x="59" y="94" width="16" height="19" rx="4" fill="#9dacf9"/><rect x="39" y="109" width="56" height="6" rx="3" fill="#30385b"/><rect x="4" y="25" width="126" height="75" rx="7" fill="#30385b"/><svg x="9" y="30" width="116" height="65" viewBox="0 0 140 80" preserveAspectRatio="none">
+   <rect width="140" height="80" fill="#b9c6ff" rx="3"/>
+   <ellipse cx="98" cy="23" rx="9.806034482758621" ry="10" fill="#fff3ce"/>
+   <path fill="#8489f7" d="M0 56 35 29Q40 25 45 29L91 61 140 36V77Q140 80 137 80H3Q0 80 0 77Z"/>
+   <path fill="#5158da" d="M0 60Q34 74 75 53T140 47V77Q140 80 137 80H3Q0 80 0 77Z"/>
+  </svg><rect x="138" y="34" width="38" height="81" rx="6" fill="#30385b"/><rect x="146" y="44" width="14" height="3" rx="1.5" fill="#b9c6ff"/><circle cx="166" cy="45.5" r="2" fill="#fff"/><circle cx="157" cy="68" r="11" fill="#b9c6ff"/><circle cx="157" cy="68" r="6" fill="#30385b"/><circle cx="157" cy="94" r="11" fill="#b9c6ff"/><circle cx="157" cy="94" r="6" fill="#30385b"/></svg></svg></div></div><div class="web-quick"><svg class="plane" viewBox="0 0 78 52"><path fill="none" stroke="#a2a8fc" stroke-width="1.5" stroke-dasharray="3 3" d="M1 42q19 7 20-1t-9-5q-4 9 16 8l13-6"/><path fill="#939eff" d="M14 21 68 4 39 44l-5-14z"/><path fill="#5359e9" d="M34 30 68 4 53 47 39 35Z"/><path fill="#c6d7ff" d="M32 29 68 4 39 35l0 9Z"/><path fill="#4047c2" d="m39 35 8 6-8 3Z"/></svg><div class="web-address"><p id="host"></p><p id="local-launch"><a href="./launcher.html">输入被控电脑地址</a></p></div><button id="connect" class="primary" type="button" hidden disabled>请求连接</button></div></section><section class="web-panel" data-panel="recent" hidden><h1>最近连接</h1><p id="recent-empty">暂无最近访问的被控端。</p><ul id="recent-list"></ul></section>
+<section class="web-panel" data-panel="help" hidden><h1>远程协助</h1><ol><li>在 Windows 被控电脑启动网页接入。</li><li>在主控设备打开被控端的 HTTPS 地址。</li><li>请求连接，并由被控电脑上的用户授权画面和键鼠。</li></ol></section>
+<section class="web-panel" data-panel="settings" hidden><h1>设置</h1><label for="theme-choice">外观</label><select id="theme-choice"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></section>
+    <section id="session" class="session" aria-label="远程桌面" hidden>
+      <video id="screen" tabindex="0" playsinline autoplay muted aria-label="被控端画面"></video>
+      <div id="toolbar" class="toolbar" role="group" aria-label="远控工具栏">
+        <button id="stats-toggle" type="button" title="性能信息" aria-label="性能信息" aria-pressed="false">
+          <svg viewBox="0 0 24 24"><path d="M2 13h5l3-9 4 16 3-7h5"/></svg>
+        </button>
+        <button id="fullscreen" type="button" title="全屏" aria-label="全屏" hidden>
+          <svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg>
+        </button>
+        <span class="divider" aria-hidden="true"></span>
+        <button id="disconnect" class="danger" type="button" title="断开远程会话" aria-label="断开远程会话">
+          <svg viewBox="0 0 24 24"><path d="M11 4H4v16h7M8 12h12m-4-4 4 4-4 4"/></svg>
+        </button>
+      </div>
+      <button id="fold" class="fold" type="button" title="收起工具栏" aria-label="收起工具栏" aria-controls="toolbar" aria-expanded="true">
+        <svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg>
+      </button>
+      <aside id="stats" hidden aria-label="性能信息">
+        <button type="button" id="stats-summary" aria-expanded="false" aria-controls="stats-detail" title="点按展开，可拖动">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 13h5l3-9 4 16 3-7h5"/></svg>
+          <span id="stats-value">等待画面数据</span>
+          <svg class="chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg>
+        </button>
+        <dl id="stats-detail" hidden>
+          <dt>接收分辨率</dt><dd id="stats-size">–</dd>
+          <dt>接收码率</dt><dd id="stats-rate">–</dd>
+          <dt>视频编码</dt><dd id="stats-codec">–</dd>
+          <dt>网络往返</dt><dd id="stats-rtt">–</dd>
+        </dl>
+      </aside>
+    </section>
+    <p id="status" role="status" aria-live="polite"></p>
+    <button id="cancel" type="button" hidden>取消请求</button>
+  </main></div>
+</body>
+</html>

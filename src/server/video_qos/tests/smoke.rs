@@ -19,6 +19,44 @@ pub(super) fn session(fps: u32, quality: Quality) -> VideoQoS {
 }
 
 #[test]
+fn switching_from_fast_motion_to_detail_caps_the_stream_immediately() {
+    let mut qos = session(120, Quality::Balanced);
+    qos.user_image_quality(1, 1 << 8);
+    for _ in 0..60 {
+        qos.user_network_delay(1, 10);
+        qos.advance_ms(1000);
+    }
+    assert_eq!(qos.fps(), 120);
+    assert_eq!(qos.ratio(), BR_MIN_CUSTOM);
+
+    qos.user_custom_fps(1, 30);
+    qos.user_image_quality(1, 2000 << 8);
+    assert_eq!(qos.fps(), 30);
+    assert_eq!(qos.ratio(), BR_MAX);
+    qos.user_custom_fps(1, 120);
+    assert_eq!(qos.fps(), 30);
+}
+
+#[test]
+fn custom_sub_ten_percent_survives_adaptive_refresh() {
+    let mut qos = session(120, Quality::Balanced);
+    qos.abr_config = true;
+    qos.new_display("screen".to_owned());
+    qos.set_support_changing_quality("screen", true);
+    for percent in [1, 2, 5, 9, 10] {
+        qos.user_image_quality(1, percent << 8);
+        let target = (2 * percent.max(5)) as f32 / 100.0;
+        assert_eq!(qos.ratio(), target);
+        for delay in [10, 800, 800, 800, 10, 10] {
+            qos.user_network_delay(1, delay);
+            qos.advance_ms(3100);
+            qos.update_display_data("screen", 90);
+            assert!((BR_MIN_CUSTOM..=target).contains(&qos.ratio()));
+        }
+    }
+}
+
+#[test]
 fn smoke_capacity_with_short_stalls() {
     for limit in [30, 60] {
         // Probes run at one second cadence; sweep the stall phase so no alignment hides.

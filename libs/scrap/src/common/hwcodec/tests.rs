@@ -127,4 +127,51 @@ fn cached_sdk_entries_are_ignored_before_check_completes() {
         HwCodecConfig::get().vram_encode.len(),
         cached.vram_encode.len()
     );
+
+    let failed = VRamDecoder::try_get(CodecFormat::H265, Some(1)).unwrap();
+    HwCodecConfig::reject_vram_decoder(&failed);
+    assert!(VRamDecoder::try_get(CodecFormat::H265, Some(1)).is_none());
+    assert!(VRamDecoder::try_get(CodecFormat::H264, Some(1)).is_some());
+    assert!(VRamDecoder::try_get(CodecFormat::H265, Some(2)).is_some());
+    assert!(VRamDecoder::try_get(CodecFormat::H265, Some(3)).is_some());
+}
+
+#[test]
+fn missing_hardware_decoder_retries_same_codec_in_software() {
+    use hwcodec::ffmpeg::AVHWDeviceType::*;
+    for (format, expected) in [(CodecFormat::H264, "h264"), (CodecFormat::H265, "hevc")] {
+        let missing = CodecInfo {
+            name: "unavailable_test_decoder".into(),
+            hwdevice: AV_HWDEVICE_TYPE_D3D11VA,
+            ..Default::default()
+        };
+        let decoder = super::HwRamDecoder::open_with_fallback(format, missing).unwrap();
+        assert_eq!(decoder.info.name, expected);
+        assert_eq!(decoder.info.hwdevice, AV_HWDEVICE_TYPE_NONE);
+    }
+}
+
+#[test]
+fn nv12_flutter_output_respects_padding_without_an_intermediate_plane() {
+    use super::{AVPixelFormat, DecodeFrame, HwRamDecoderImage, ImageFormat, ImageRgb};
+    let frame = DecodeFrame {
+        width: 4,
+        height: 2,
+        key: true,
+        pixfmt: AVPixelFormat::AV_PIX_FMT_NV12,
+        data: vec![
+            vec![16, 16, 16, 16, 0, 0, 0, 0, 235, 235, 235, 235, 0, 0, 0, 0],
+            vec![128, 128, 128, 128, 0, 0, 0, 0],
+        ],
+        linesize: vec![8, 8],
+    };
+    let mut output = ImageRgb::new(ImageFormat::ABGR, 4);
+    let mut scratch = Vec::new();
+    HwRamDecoderImage { frame: &frame }
+        .to_fmt(&mut output, &mut scratch)
+        .unwrap();
+    assert_eq!(output.raw.len(), 32);
+    assert_eq!(&output.raw[..4], &[0, 0, 0, 255]);
+    assert_eq!(&output.raw[16..20], &[255, 255, 255, 255]);
+    assert!(scratch.is_empty());
 }

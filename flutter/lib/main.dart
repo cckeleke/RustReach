@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'mobile/widgets/mobile_theme.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -352,12 +353,22 @@ hideCmWindow({bool isStartup = false}) async {
   }
 }
 
+TransitionBuilder _toastBuilder() {
+  if (isDesktop && !isWeb) {
+    BotToast.defaultOption.text
+      ..textStyle = const TextStyle(fontSize: 14, color: Colors.white)
+      ..contentColor = const Color(0xff191f35)
+      ..contentPadding = const EdgeInsets.symmetric(horizontal: 16, vertical: 10);
+  }
+  return BotToastInit();
+}
+
 void _runApp(
   String title,
   Widget home,
   ThemeMode themeMode,
 ) {
-  final botToastBuilder = BotToastInit();
+  final botToastBuilder = _toastBuilder();
   runApp(RefreshWrapper(
     builder: (context) => GetMaterialApp(
       navigatorKey: globalKey,
@@ -482,7 +493,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     // final analytics = FirebaseAnalytics.instance;
-    final botToastBuilder = BotToastInit();
+    final botToastBuilder = _toastBuilder();
     return RefreshWrapper(builder: (context) {
       return MultiProvider(
         providers: [
@@ -498,10 +509,10 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           navigatorKey: globalKey,
           debugShowCheckedModeBanner: false,
           title: isWeb
-              ? '${bind.mainGetAppNameSync()} Web Client V2 (Preview)'
-              : bind.mainGetAppNameSync(),
-          theme: MyTheme.lightTheme,
-          darkTheme: MyTheme.darkTheme,
+              ? '$displayBrandName Web Client V2 (Preview)'
+              : displayBrandName,
+          theme: isMobile ? mobileTheme(MyTheme.lightTheme) : MyTheme.lightTheme,
+          darkTheme: isMobile ? mobileTheme(MyTheme.darkTheme) : MyTheme.darkTheme,
           themeMode: MyTheme.currentThemeMode(),
           home: isDesktop
               ? const DesktopTabPage()
