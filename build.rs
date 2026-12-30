@@ -16,7 +16,14 @@ fn build_windows() {
         println!("cargo:rerun-if-changed={path}");
         let mut qsv = cc::Build::new();
         if cfg!(feature = "perf-diagnostics") {
+            println!("cargo:rerun-if-changed=src/server/video_service/media_engine.h");
             qsv.define("RR_PERF_TEST", None);
+        }
+        if cfg!(feature = "single-media") {
+            println!("cargo:rerun-if-changed=src/server/video_service/single_mfx.h");
+            println!("cargo:rustc-link-lib=static=libmfx");
+            qsv.define("RR_SINGLE_MEDIA", None)
+                .include(root.join(format!("{arch}-windows-static/include/mfx")));
         }
         qsv.cpp(true)
             .std("c++17")

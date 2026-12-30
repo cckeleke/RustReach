@@ -406,6 +406,14 @@ impl<T: InvokeUiSession> Remote<T> {
                                         if !self.handle_msg_from_peer(bytes, &mut peer).await {
                                             break
                                         }
+                                        // Give the FIFO a bounded turn even during continuous video.
+                                        // Never reorder a key release, button or control message.
+                                        #[cfg(all(windows, feature = "single-media", feature = "flutter"))]
+                                        if let Ok(event) = self.receiver.try_recv() {
+                                            if !self.handle_msg_from_ui(event, &mut peer).await {
+                                                break;
+                                            }
+                                        }
                                     }
                                 }
                             } else {
@@ -504,9 +512,13 @@ impl<T: InvokeUiSession> Remote<T> {
 
                             let mut fps = HashMap::new();
                             let mut decode_us = HashMap::new();
+                            let mut pipeline_us = HashMap::new();
                             for (&display, thread) in &self.video_threads {
                                 let stats = std::mem::take(&mut *thread.frame_stats.write().unwrap());
                                 fps.insert(display, stats.count as i32 * 1000 / elapsed as i32);
+                                if let Some(mean) = stats.pipeline.checked_div(stats.pipeline_count) {
+                                    pipeline_us.insert(display, mean.as_micros() as u64);
+                                }
                                 if let Some(mean) = stats.mean_decode_us() {
                                     decode_us.insert(display, mean);
                                 }
@@ -593,6 +605,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 speed: Some(speed),
                                 fps,
                                 decode_us: Some(decode_us),
+                                pipeline_us: Some(pipeline_us),
                                 chroma,
                                 codec_format,
                                 ..Default::default()
@@ -3321,8 +3334,15 @@ impl<T: InvokeUiSession> Remote<T> {
                   data: &mut scrap::ImageRgb,
                   _texture: *mut c_void,
                   pixelbuffer: bool,
-                  decode_elapsed: Duration| {
-                frame_stats.write().unwrap().record(decode_elapsed);
+                  decode_elapsed: Duration, pipeline: Option<Duration>| {
+                {
+                    let mut stats = frame_stats.write().unwrap();
+                    stats.record(decode_elapsed);
+                    if let Some(cost) = pipeline {
+                        stats.pipeline += cost;
+                        stats.pipeline_count += 1;
+                    }
+                }
                 if pixelbuffer {
                     handler.on_rgba(display, data);
                 } else {
@@ -3560,6 +3580,8 @@ struct FpsControl {
 
 #[derive(Default)]
 struct FrameStats {
+    pipeline: Duration,
+    pipeline_count: u32,
     count: u32,
     decode: Duration,
 }
@@ -3729,7 +3751,11 @@ mod video_backlog_tests {
             for i in 0..2 {
                 assert!(q.push((frame(i, &[false]), Some(at + ms(i as u64 * gap))), false));
             }
-            assert!(!q.catch_up(ms(31), ms(1)));
+            let fast = cfg!(feature = "single-media") && gap <= 11;
+            assert!(!q.catch_up(ms(23), ms(1)));
+            assert_eq!(q.catch_up(ms(24), ms(11)), fast);
+            assert!(!q.catch_up(ms(24), ms(12)));
+            assert_eq!(q.catch_up(ms(31), ms(1)), fast);
             assert_eq!(q.catch_up(ms(32), ms(10)), gap <= 17);
             assert!(!q.catch_up(ms(32), ms(24)));
             q.pop();
@@ -3750,6 +3776,11 @@ mod video_backlog_tests {
             assert!(!q.catch_up(ms(19), ms(1)));
             assert_eq!(q.catch_up(ms(20), ms(15)), gap <= 11);
             assert!(!q.catch_up(ms(20), ms(16)));
+            #[cfg(feature = "single-media")]
+            {
+                assert_eq!(q.catch_up(ms(26), ms(15)), gap <= 17);
+                assert!(!q.catch_up(ms(26), ms(20)));
+            }
             assert_eq!(q.pop().unwrap().0.display, 0);
             assert!(!q.catch_up(ms(20), ms(1)));
             assert!(q.push((frame(3, &[false]), Some(at + ms(3 * gap))), true));

@@ -5,6 +5,7 @@ import '../../consts.dart';
 import '../../models/model.dart';
 import 'stage1_home_style.dart';
 import 'session_curves.dart';
+import 'display_fx_view.dart';
 import 'stage1_settings_panel.dart';
 import 'stage1_toolbar_style.dart';
 
@@ -542,7 +543,7 @@ class _Stage1SessionQualityMonitorState
 
   Widget _detail(String label, String value, {int labelFlex = 1}) => Padding(
         padding: EdgeInsets.symmetric(
-            vertical: MediaQuery.textScalerOf(context).scale(12) >= 16 ? 1 : 2),
+            vertical: 1),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -557,7 +558,7 @@ class _Stage1SessionQualityMonitorState
       Theme.of(context).textTheme.bodySmall?.copyWith(
           color: Theme.of(context).colorScheme.onSurface,
           fontSize: 12,
-          height: 1.45,
+          height: 1.32,
           fontFeatures: const [FontFeature.tabularFigures()]);
 
   Widget _details(QualityMonitorModel model, bool zh) {
@@ -610,6 +611,20 @@ class _Stage1SessionQualityMonitorState
               _detail(zh ? '视频编码' : translate('Codec'), _value(data.codecFormat)),
               _detail(zh ? '解码延迟' : 'Decode latency', model.decodeLatency,
                   labelFlex: zh ? 1 : 3),
+              if (!camera && !all)
+                Tooltip(
+                  message: zh
+                      ? '网络往返 + 约半帧等待 + 采集、编码、排队和解码。未计入应用响应和显示器刷新。静止或缺少数据时显示 —。'
+                      : 'RTT + half a frame + capture, encode, queue and decode. Excludes app response and display refresh. Requires recent video samples.',
+                  child: _detail(zh ? '预估操作延迟' : 'Input (est.)',
+                      model.estimatedLatency, labelFlex: zh ? 2 : 4),
+                ),
+              if (isWindows && !widget.touch && !camera && !all && session != null && pi != null)
+                DisplayFxReadout(
+                  texture: () => session.textureModel.getTextureId(pi.currentDisplay).value,
+                  zh: zh,
+                  row: (label, value) => _detail(label, value),
+                ),
               _detail(translate('Speed'), _value(data.speed)),
               _detail(zh ? '目标码率' : translate('Target Bitrate'),
                   _value(data.targetBitrate, 'kb')),

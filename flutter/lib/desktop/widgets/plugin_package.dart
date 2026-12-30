@@ -1,4 +1,10 @@
 import 'dart:typed_data';
+import 'package:crypto/crypto.dart';
+import '../../utils/enhance_digest.dart';
+
+const enhanceFile = 'rr-display-enhance@1.1.0.zip';
+bool verifiedEnhance(Uint8List bytes) =>
+    bytes.length <= 65536 && sha256.convert(bytes).toString() == enhanceDigest;
 
 class PluginPackage {
   final String id, name, version, author, entry;
@@ -35,7 +41,13 @@ class PluginPackage {
       throw const FormatException('manifest');
     }
     final entry = text(value['entry']);
-    if (!files.contains(entry) ||
+    if (id == 'display-enhance') {
+      if (entry != 'image.dxbc' ||
+          !files.contains(entry) ||
+          !verifiedEnhance(bytes)) {
+        throw const FormatException('entry');
+      }
+    } else if (!files.contains(entry) ||
         !RegExp(r'\.(js|dll)$', caseSensitive: false).hasMatch(entry)) {
       throw const FormatException('entry');
     }

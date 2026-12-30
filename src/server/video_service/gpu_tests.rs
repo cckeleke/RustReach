@@ -138,7 +138,7 @@ fn threaded_gpu_round_trip() {
             let device = Com(raw_device);
             let _context = Com(raw_context);
             for format in [CodecFormat::H264, CodecFormat::H265] {
-                for size in [(640, 400), (480, 300), (2560, 1600)] {
+                for size in [(640, 400), (480, 300), (1728, 1080), (2560, 1600)] {
                     let feature = serde_json::json!({"vendor":vendor,"driver":"FFMPEG","luid":luid,"data_format":format!("{format:?}")});
                     let cfg = EncoderCfg::VRAM(VRamEncoderConfig {
                         device: AdapterDevice {
@@ -162,10 +162,20 @@ fn threaded_gpu_round_trip() {
                         .lock()
                         .unwrap()
                         .insert(display, (ack, Arc::new(TokioMutex::new(recv))));
-                    let native = if size.0 > 640 { size } else { (640, 400) };
+                    let native = if size.0 > 640 { (2560, 1600) } else { (640, 400) };
                     eprintln!("Testing {vendor} {format:?} {size:?}");
                     let worker =
                         Worker::start(&cfg, format, native, 120, 0.67, &sp, display).unwrap();
+                    #[cfg(feature = "perf-diagnostics")]
+                    {
+                        #[cfg(feature = "single-media")]
+                        let enabled = vendor == "MFX";
+                        #[cfg(not(feature = "single-media"))]
+                        let enabled = vendor == "MFX"
+                            && std::env::var("RUSTREACH_MEDIA_ENGINE").as_deref() == Ok("experimental");
+                        assert_eq!(rr_media_active(worker.pool.0) != 0, enabled);
+                        eprintln!("NV12 pipeline active={enabled}");
+                    }
                     let mut scaler = worker.scaled_input().then(|| {
                         scrap::dxgi::scale::TextureScaler::new(
                             AdapterDevice {
@@ -179,6 +189,9 @@ fn threaded_gpu_round_trip() {
                         .unwrap()
                     });
                     let dark = texture(device.0, native.0 as _, native.1 as _, 12);
+                    #[cfg(feature = "single-media")]
+                    let light = texture_with_bind(device.0, native.0 as _, native.1 as _, 240, D3D11_BIND_SHADER_RESOURCE);
+                    #[cfg(not(feature = "single-media"))]
                     let light = texture(device.0, native.0 as _, native.1 as _, 240);
                     let bad = texture(device.0, 320, 240, 0);
                     let period = Duration::from_millis(8);
@@ -212,7 +225,13 @@ fn threaded_gpu_round_trip() {
                             Instant::now()
                         ));
                     };
-                    let mut decoder = scrap::hwcodec::HwRamDecoder::new(format).unwrap();
+                    // Exercise the actual adapter when the decoder advertises
+                    // texture output, in addition to checking pixels in RAM.
+                    let mut direct = scrap::codec::Decoder::new(format, Some(luid));
+                    let mut decoder = scrap::codec::Decoder::new(format, None);
+                    assert!(decoder.valid());
+                    let mut rgb = scrap::ImageRgb::new(scrap::ImageFormat::ABGR, 1);
+                    let mut texture = scrap::ImageTexture::default();
                     let mut receive = |n: i64| {
                         let started = Instant::now();
                         let msg = loop {
@@ -232,6 +251,8 @@ fn threaded_gpu_round_trip() {
                         let Some(message::Union::VideoFrame(v)) = &msg.union else {
                             panic!()
                         };
+                        #[cfg(feature = "single-media")]
+                        assert!(v.sender_pipeline_us > 0);
                         let frames = match &v.union {
                             Some(video_frame::Union::H264s(f))
                             | Some(video_frame::Union::H265s(f)) => f,
@@ -242,13 +263,19 @@ fn threaded_gpu_round_trip() {
                         if n == 0 {
                             assert!(packet.key);
                         }
-                        let images = decoder.decode(&packet.data).unwrap();
-                        let mut rgb = scrap::ImageRgb::new(scrap::ImageFormat::ABGR, 1);
-                        images
-                            .last()
-                            .unwrap()
-                            .to_fmt(&mut rgb, &mut vec![])
-                            .unwrap();
+                        let mut pixels = true;
+                        if direct.diagnostic_backend() == "gpu_vram" {
+                            assert!(direct.handle_video_frame(
+                                v.union.as_ref().unwrap(), &mut rgb, &mut texture, &mut pixels, &mut None,
+                            ).unwrap());
+                            assert!(!pixels && !texture.texture.is_null());
+                            assert_eq!((texture.w, texture.h), size);
+                            pixels = true;
+                        }
+                        assert!(decoder.handle_video_frame(
+                            v.union.as_ref().unwrap(), &mut rgb, &mut texture, &mut pixels, &mut None,
+                        ).unwrap());
+                        assert!(pixels);
                         assert_eq!((rgb.w, rgb.h), size);
                         let value = rgb.raw[(rgb.w * rgb.h / 2 + rgb.w / 2) * 4];
                         assert!(
@@ -275,7 +302,7 @@ fn threaded_gpu_round_trip() {
                     drop(worker);
                     FRAME_FETCHED_NOTIFIERS.lock().unwrap().remove(&display);
                     tested += 1;
-                    eprintln!("verified {vendor} {format:?} {size:?} 34 packets");
+                    eprintln!("verified {vendor} {format:?} {size:?} 34 packets via {} adapter={}", decoder.diagnostic_backend(), direct.diagnostic_backend());
                 }
             }
         }

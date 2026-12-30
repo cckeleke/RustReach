@@ -91,6 +91,11 @@ impl EncoderApi for VRamEncoder {
                     },
                 };
                 let mut opened = Encoder::new(ctx.clone());
+                #[cfg(all(windows, feature = "single-media"))]
+                if opened.is_err() && ctx.d.framerate > 60 {
+                    ctx.d.framerate = 60;
+                    opened = Encoder::new(ctx.clone());
+                }
                 if opened.is_err() && ctx.d.framerate != 30 {
                     ctx.d.framerate = 30;
                     opened = Encoder::new(ctx.clone());

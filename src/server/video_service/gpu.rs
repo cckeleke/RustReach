@@ -10,6 +10,8 @@ use std::{
 };
 
 extern "C" {
+    #[cfg(feature = "perf-diagnostics")]
+    fn rr_media_active(pool: *mut c_void) -> i32;
     fn rr_gpu_pool_open(device: *mut c_void, width: u32, height: u32) -> *mut c_void;
     fn rr_gpu_pool_device(pool: *mut c_void) -> *mut c_void;
     fn rr_gpu_pool_copy(pool: *mut c_void, source: *mut c_void) -> i32;
@@ -73,7 +75,12 @@ struct Engine {
 
 impl Engine {
     // The caller holds the multithread-protected pool throughout this session.
-    unsafe fn new(cfg: &EncoderCfg, native: (usize, usize), format: CodecFormat) -> Option<Self> {
+    unsafe fn new(
+        cfg: &EncoderCfg,
+        native: (usize, usize),
+        format: CodecFormat,
+        pool: &Pool,
+    ) -> Option<Self> {
         let EncoderCfg::VRAM(v) = cfg else {
             return None;
         };
@@ -81,7 +88,7 @@ impl Engine {
         let quality = v.quality;
         let (encoder, direct) = if v.device.vendor_id == 0x8086 {
             let rate = VRamEncoder::bitrate(v.feature.data_format, v.width, v.height, quality);
-            let (encoder, surface) = qsv::open(cfg, format, native, fps, rate)?;
+            let (encoder, surface) = qsv::open_worker(cfg, format, native, fps, rate, pool.0)?;
             (encoder, Some(surface))
         } else {
             let codec = VRamEncoder::new(cfg.clone(), false).ok()?;
@@ -217,7 +224,7 @@ impl Worker {
                         luid,
                     },
                 });
-                let Some(engine) = Engine::new(&cfg, native, format) else {
+                let Some(engine) = Engine::new(&cfg, native, format, &owner) else {
                     return;
                 };
                 let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -277,7 +284,7 @@ impl Worker {
         pressure: &mut Option<motion::DragPressure>,
         start: Instant,
         period: Duration,
-    ) {
+    ) -> Option<Duration> {
         let stats = std::mem::take(&mut *self.output.lock().unwrap());
         *count += stats.count;
         #[cfg(feature = "perf-diagnostics")]
@@ -301,7 +308,9 @@ impl Worker {
                     period.as_micros()
                 ));
             }
+            return Some(cost);
         }
+        None
     }
 
     // SAFETY: the source belongs to this capture device and remains live until return.
@@ -400,6 +409,8 @@ fn consume(
         if let Some(input) = job.input {
             let raw = unsafe { rr_gpu_pool_texture(input.0 .0, input.1) };
             refresh.on_frame(&EncodeInput::Texture((raw, 0)));
+            #[cfg(feature = "perf-diagnostics")]
+            let experimental = last.is_none() && unsafe { rr_media_active(input.0 .0) != 0 };
             let (mut vf, _conversion) = engine.encode(&input, job.ms)?;
             let cost = began.elapsed();
             drop(input);
@@ -416,6 +427,19 @@ fn consume(
                     bail!("Missing initial GPU keyframe");
                 }
                 if let Some(surface) = &engine.direct {
+                    #[cfg(feature = "perf-diagnostics")]
+                    if experimental {
+                        timing::metric(format_args!(
+                            "pacing media_output=nv12 codec={format:?} input_copy={}",
+                            (surface.mode() >> 1) & 1
+                        ));
+                    }
+                    #[cfg(all(feature = "perf-diagnostics", not(feature = "single-media")))]
+                    if !experimental && std::env::var("RUSTREACH_MEDIA_ENGINE").as_deref()
+                        == Ok("experimental")
+                    {
+                        timing::metric(format_args!("pacing media_output=legacy codec={format:?}"));
+                    }
                     timing::metric(format_args!(
                         "pacing scale_path=qsv_direct mode={} codec={format:?} gpu_thread=1",
                         surface.mode()
@@ -433,6 +457,8 @@ fn consume(
                 Ok(())
             })?;
             vf.display = display as _;
+            #[cfg(feature = "single-media")]
+            { vf.sender_pipeline_us = (job.prepare + job.submitted.elapsed()).as_micros().min(u32::MAX as u128) as u32; }
             let mut msg = Message::new();
             msg.set_video_frame(vf);
             let now = Instant::now();
@@ -463,7 +489,7 @@ fn consume(
                 if let Some(surface) = &engine.direct {
                     let (submit, packet) = surface.cost();
                     let q = out.qsv.get_or_insert((Duration::ZERO, 0, 0, surface.mode()));
-                    q.0 += _conversion;
+                    q.0 += _conversion + surface.capture_blit();
                     q.1 += submit;
                     q.2 += packet;
                 }

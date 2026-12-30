@@ -753,6 +753,9 @@ impl InvokeUiSession for FlutterHandler {
                     "fps",
                     &serde_json::ser::to_string(&status.fps).unwrap_or(NULL.to_owned()),
                 ),
+                ("pipeline_us", &status.pipeline_us.map_or(NULL, |v| {
+                    serde_json::to_string(&v).unwrap_or_default()
+                })),
                 ("decode_us", &status.decode_us.map_or(NULL, |v| {
                     serde_json::to_string(&v).unwrap_or_default()
                 })),

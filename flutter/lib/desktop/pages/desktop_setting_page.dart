@@ -2342,14 +2342,24 @@ class _DisplayState extends State<_Display> {
       setState(() {});
     }
 
-    final groupValue =
+    var groupValue =
         bind.mainGetUserDefaultOption(key: kOptionCodecPreference);
+    var vp8 = true;
+    var av1 = true;
     var hwRadios = [];
     final isOptFixed = isOptionFixed(kOptionCodecPreference);
     try {
       final Map codecsJson = jsonDecode(bind.mainSupportedHwdecodings());
       final h264 = codecsJson['h264'] ?? false;
       final h265 = codecsJson['h265'] ?? false;
+      vp8 = codecsJson['vp8'] != false;
+      av1 = codecsJson['av1'] != false;
+      if ((groupValue == 'vp8' && !vp8) ||
+          (groupValue == 'av1' && !av1) ||
+          (groupValue == 'h264' && !h264) ||
+          (groupValue == 'h265' && !h265)) {
+        groupValue = 'auto';
+      }
       if (h264) {
         hwRadios.add(_Radio(context,
             value: 'h264',
@@ -2373,21 +2383,23 @@ class _DisplayState extends State<_Display> {
           groupValue: groupValue,
           label: 'Auto',
           onChanged: isOptFixed ? null : onChanged),
-      _Radio(context,
-          value: 'vp8',
-          groupValue: groupValue,
-          label: 'VP8',
-          onChanged: isOptFixed ? null : onChanged),
+      if (vp8)
+        _Radio(context,
+            value: 'vp8',
+            groupValue: groupValue,
+            label: 'VP8',
+            onChanged: isOptFixed ? null : onChanged),
       _Radio(context,
           value: 'vp9',
           groupValue: groupValue,
           label: 'VP9',
           onChanged: isOptFixed ? null : onChanged),
-      _Radio(context,
-          value: 'av1',
-          groupValue: groupValue,
-          label: 'AV1',
-          onChanged: isOptFixed ? null : onChanged),
+      if (av1)
+        _Radio(context,
+            value: 'av1',
+            groupValue: groupValue,
+            label: 'AV1',
+            onChanged: isOptFixed ? null : onChanged),
       ...hwRadios,
     ]);
   }

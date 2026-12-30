@@ -501,6 +501,24 @@ void main() {
     expect(find.text('8.0 ms'), findsOneWidget);
     pi.currentDisplay = 1;
     expect(model.decodeLatency, '12.5 ms');
+    expect(model.estimatedLatency, '—');
+    model.updateQualityStatus({'fps': '{"1":50}', 'decode_us': '{"1":3000}',
+      'pipeline_us': '{"1":12000}', 'delay': '30'});
+    expect(model.estimatedLatency, '≈52 ms');
+    await tester.pump();
+    expect(find.text('≈52 ms'), findsOneWidget);
+    model.updateQualityStatus({'delay': '20', 'decode_us': ''});
+    expect(model.estimatedLatency, '≈42 ms');
+    model.updateQualityStatus({'fps': '{"1":1}', 'decode_us': '{"1":3000}',
+      'pipeline_us': '{"1":12000}'});
+    expect(model.estimatedLatency, '—');
+    model.updateQualityStatus({'fps': '{"1":60}', 'decode_us': '{"1":3000}',
+      'pipeline_us': '{"1":-5}'});
+    expect(model.estimatedLatency, '—');
+    pi.currentDisplay = 0;
+    expect(model.estimatedLatency, '—');
+    model.updateQualityStatus({'decode_us': '{"0":8000,"1":12480}', 'fps': '{"0":30}'});
+    expect(model.estimatedLatency, '—');
     pi.currentDisplay = kAllDisplayValue;
     expect(model.decodeLatency, '8.0 ms / 12.5 ms');
     model.updateQualityStatus({'decode_us': '{}'});

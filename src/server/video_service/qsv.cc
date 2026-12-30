@@ -13,6 +13,9 @@ extern "C" {
 #include <libavutil/hwcontext_d3d11va.h>
 #include <libavutil/opt.h>
 }
+#ifdef RR_SINGLE_MEDIA
+#include "single_mfx.h"
+#endif
 using Microsoft::WRL::ComPtr;
 namespace {
 struct GpuOwnedTexture {
@@ -20,7 +23,13 @@ struct GpuOwnedTexture {
     bool busy = false;
 };
 
+#ifdef RR_PERF_TEST
+struct MediaEngine;
+#endif
 struct GpuPool {
+#ifdef RR_PERF_TEST
+    std::shared_ptr<MediaEngine> media;
+#endif
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> immediate;
     std::mutex mutex;
@@ -29,8 +38,12 @@ struct GpuPool {
 };
 
 struct Stream {
+#ifdef RR_SINGLE_MEDIA
+    External external;
+    int applied_rate = 0;
+#endif
 #ifdef RR_PERF_TEST
-    uint64_t submit_us = 0, packet_us = 0;
+    uint64_t submit_us = 0, packet_us = 0, blit_us = 0;
 #endif
     AVCodecContext *codec = nullptr;
     AVFrame *frame = nullptr, *mapped = nullptr;
@@ -66,7 +79,7 @@ struct Stream {
         codec->framerate = {fps, 1};
     }
 
-    bool open(ID3D11Device *device, int sw, int sh, int w, int h, int kbps, int fps, bool low_power, bool hevc, bool high_rate = false) {
+    bool open(ID3D11Device *device, int sw, int sh, int w, int h, int kbps, int fps, bool low_power, bool hevc, bool high_rate = false, bool pipeline = false) {
         fast = low_power;
         width = sw;
         height = sh;
@@ -98,7 +111,14 @@ struct Stream {
         pool->width = codec->width = w;
         pool->height = codec->height = h;
         pool->initial_pool_size = 1;
+#ifdef RR_PERF_TEST
+        if (pipeline) pool->initial_pool_size = 3;
+#endif
         if (av_hwframe_ctx_init(codec->hw_frames_ctx) < 0) return false;
+#ifdef RR_SINGLE_MEDIA
+        if (!external.bind(codec)) return false;
+        applied_rate = kbps;
+#endif
         rate(kbps, fps);
         codec->time_base = {1, 1000};
         codec->gop_size = 65535;
@@ -121,6 +141,9 @@ struct Stream {
             (!hevc && av_opt_set_int(codec->priv_data, "look_ahead", 0, 0) < 0) ||
             avcodec_open2(codec, av, nullptr) < 0) return false;
 
+#ifdef RR_SINGLE_MEDIA
+        if (!external.start()) return false;
+#endif
         frame = av_frame_alloc();
         mapped = av_frame_alloc();
         packet = av_packet_alloc();
@@ -162,6 +185,7 @@ struct Stream {
 };
 }
 
+#ifndef RR_SINGLE_MEDIA
 extern "C" void *rr_qsv_open(ID3D11Device *dev, int sw, int sh, int w, int h, int kbps, int fps, int hevc) {
     if (!dev) return nullptr;
     // Retry the previous driver defaults if the low-latency profile fails.
@@ -173,6 +197,7 @@ extern "C" void *rr_qsv_open(ID3D11Device *dev, int sw, int sh, int w, int h, in
     }
     return nullptr;
 }
+#endif
 #ifdef RR_PERF_TEST
 extern "C" void rr_qsv_cost(Stream *s, uint64_t *submit, uint64_t *packet) {
     *submit = s->submit_us;
@@ -202,6 +227,15 @@ extern "C" void *rr_gpu_pool_open(ID3D11Device *device, UINT width, UINT height)
     if (!pool->immediate) return nullptr;
     pool->width = width;
     pool->height = height;
+#ifdef RR_SINGLE_MEDIA
+    // The Intel worker installs its own NV12 slots. Other adapters need BGRA leases.
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC hardware{};
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) ||
+        FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetDesc(&hardware))) return nullptr;
+    if (hardware.VendorId == 0x8086) return pool.release();
+#endif
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = width;
     desc.Height = height;
@@ -220,6 +254,11 @@ extern "C" ID3D11Texture2D *rr_gpu_pool_texture(GpuPool *pool, int slot) {
     return slot >= 0 && slot < 3 ? pool->slots[slot].texture.Get() : nullptr;
 }
 
+#ifdef RR_PERF_TEST
+static void *prepare_input(Stream *, ID3D11Texture2D *, int);
+#include "media_engine.h"
+#endif
+
 extern "C" int rr_gpu_pool_copy(GpuPool *pool, ID3D11Texture2D *input) {
     if (!pool || !input) return -1;
     D3D11_TEXTURE2D_DESC desc{};
@@ -230,10 +269,21 @@ extern "C" int rr_gpu_pool_copy(GpuPool *pool, ID3D11Texture2D *input) {
         desc.Height != pool->height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM ||
         desc.ArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
         desc.SampleDesc.Quality != 0) return -1;
+#ifdef RR_PERF_TEST
+    if (pool->media) {
+        if (pool->media->admit(*pool, input)) return pool->media->submit(*pool, input);
+        // No job published yet. The codec still owns its original single output.
+#ifdef RR_SINGLE_MEDIA
+        return -1;
+#else
+        pool->media.reset();
+#endif
+    }
+#endif
     std::lock_guard<std::mutex> lock(pool->mutex);
     for (int i = 0; i < 3; ++i) {
         auto &slot = pool->slots[i];
-        if (slot.busy) continue;
+        if (slot.busy || !slot.texture) continue;
         pool->immediate->CopyResource(slot.texture.Get(), input);
         slot.busy = true;
         return i;
@@ -296,6 +346,9 @@ extern "C" void *rr_qsv_prepare(Stream *s, ID3D11Texture2D *input) {
 
 extern "C" void *rr_qsv_prepare_pool(Stream *s, GpuPool *pool, int slot) {
     if (!pool || slot < 0 || slot >= 3) return nullptr;
+#ifdef RR_PERF_TEST
+    if (pool->media) return pool->media->select(*pool, *s, slot);
+#endif
     return prepare_input(s, pool->slots[slot].texture.Get(), slot);
 }
 
@@ -309,12 +362,54 @@ extern "C" int rr_qsv_encode(Stream *s, int64_t pts, const uint8_t **data, int *
 #ifdef RR_PERF_TEST
     auto start = std::chrono::steady_clock::now();
 #endif
+#ifdef RR_SINGLE_MEDIA
+    auto &x = s->external;
+    const int rate = int(s->codec->rc_max_rate / 1000);
+    if (rate != s->applied_rate) {
+        if (!x.reset(rate)) return -1;
+        s->applied_rate = rate;
+    }
+    auto surface = *reinterpret_cast<mfxFrameSurface1*>(s->frame->data[3]);
+    surface.Info = x.param.mfx.FrameInfo;
+    surface.Data.TimeStamp = pts * 90;
+    auto packet = s->packet;
+    if (!(packet->buf = av_buffer_pool_get(x.buffers))) return -1;
+    mfxBitstream bits{};
+    bits.Data = packet->buf->data;
+    bits.MaxLength = mfxU32(packet->buf->size) - AV_INPUT_BUFFER_PADDING_SIZE;
+    mfxEncodeCtrl ctrl{};
+    if (s->first) ctrl.FrameType = MFX_FRAMETYPE_I | MFX_FRAMETYPE_REF | MFX_FRAMETYPE_IDR;
+    mfxSyncPoint point = nullptr;
+    auto session = x.context.session;
+    for (;;) {
+        auto rc = MFXVideoENCODE_EncodeFrameAsync(session, &ctrl, &surface, &bits, &point);
+        if (rc == MFX_WRN_DEVICE_BUSY && !point &&
+            std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        if (rc < 0 || !point) { MFXVideoENCODE_Close(session); return -1; }
+        break;
+    }
+    auto sent = std::chrono::steady_clock::now();
+    int ret = MFXVideoCORE_SyncOperation(session, point, 2000);
+    if (ret || surface.Data.Locked || !bits.DataLength || bits.DataOffset > bits.MaxLength ||
+        bits.DataLength > bits.MaxLength - bits.DataOffset || bits.TimeStamp != surface.Data.TimeStamp) {
+        MFXVideoENCODE_Close(session);
+        return -1;
+    }
+    packet->data = bits.Data + bits.DataOffset;
+    packet->size = bits.DataLength;
+    packet->pts = pts;
+    if (bits.FrameType & MFX_FRAMETYPE_IDR) packet->flags |= AV_PKT_FLAG_KEY;
+#else
     int ret = avcodec_send_frame(s->codec, s->frame);
     if (ret < 0) return ret;
 #ifdef RR_PERF_TEST
     auto sent = std::chrono::steady_clock::now();
 #endif
     ret = avcodec_receive_packet(s->codec, s->packet);
+#endif
 #ifdef RR_PERF_TEST
     auto done = std::chrono::steady_clock::now();
     s->submit_us = std::chrono::duration_cast<std::chrono::microseconds>(sent - start).count();

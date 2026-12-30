@@ -3980,6 +3980,30 @@ class QualityMonitorModel with ChangeNotifier {
   bool get show => _show;
   QualityMonitorData get data => _data;
 
+  final _sampleClock = Stopwatch()..start();
+  int? _networkAt;
+  int? _videoAt;
+  Map<String, dynamic> _pipelineUs = const {};
+
+  // Both sides measure durations on their own monotonic clocks. Receiver
+  // queue and decode are included in pipelineUs, so never add decode twice.
+  String get estimatedLatency {
+    final screen = parent.target?.ffiModel.pi.currentDisplay;
+    final now = _sampleClock.elapsedMilliseconds;
+    if (screen == null || screen == kAllDisplayValue ||
+        _networkAt == null || now - _networkAt! > 5000 ||
+        _videoAt == null || now - _videoAt! > 2500) return '—';
+    final key = screen.toString();
+    final pipeline = _pipelineUs[key];
+    final fps = _data.videoRates[key];
+    final rtt = int.tryParse(_data.delay ?? '');
+    if (rtt == null || rtt <= 0 || rtt > 5000 ||
+        pipeline is! num || !pipeline.isFinite || pipeline <= 0 ||
+        pipeline > 5000000 || fps is! num || !fps.isFinite ||
+        fps < 5 || fps > 1000) return '—';
+    return '≈${(rtt + pipeline / 1000 + 500 / fps).round()} ms';
+  }
+
   String get decodeLatency {
     final pi = parent.target?.ffiModel.pi;
     if (pi == null || _data.decodeUs.isEmpty) return '—';
@@ -4027,6 +4051,19 @@ class QualityMonitorModel with ChangeNotifier {
     try {
       final decode = evt['decode_us'];
       if (decode is String && decode.isNotEmpty) {
+        _pipelineUs = const {};
+        _videoAt = null;
+        final sample = evt['pipeline_us'];
+        if (sample is String && sample.isNotEmpty && evt['fps'] is String &&
+            (evt['fps'] as String).isNotEmpty) {
+          final parsed = jsonDecode(sample);
+          if (parsed is Map<String, dynamic>) {
+            _pipelineUs = parsed;
+            _videoAt = _sampleClock.elapsedMilliseconds;
+          }
+        }
+      }
+      if (decode is String && decode.isNotEmpty) {
         _data.decodeUs = jsonDecode(decode) as Map<String, dynamic>;
       }
       if (evt.containsKey('speed') && (evt['speed'] as String).isNotEmpty) {
@@ -4057,6 +4094,7 @@ class QualityMonitorModel with ChangeNotifier {
       }
       if (evt.containsKey('delay') && (evt['delay'] as String).isNotEmpty) {
         _data.delay = evt['delay'];
+        _networkAt = _sampleClock.elapsedMilliseconds;
       }
       if (evt.containsKey('target_bitrate') &&
           (evt['target_bitrate'] as String).isNotEmpty) {

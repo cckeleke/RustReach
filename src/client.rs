@@ -2658,6 +2658,10 @@ pub struct VideoHandler {
     _display: usize, // useful for debug
     fail_counter: usize,
     first_frame: bool,
+    #[cfg(feature = "single-media")]
+    memory_formats: Vec<CodecFormat>,
+    #[cfg(feature = "single-media")]
+    awaiting_reference: Option<std::time::Instant>,
 }
 
 impl VideoHandler {
@@ -2690,6 +2694,10 @@ impl VideoHandler {
             _display,
             fail_counter: 0,
             first_frame: true,
+            #[cfg(feature = "single-media")]
+            memory_formats: Vec::new(),
+            #[cfg(feature = "single-media")]
+            awaiting_reference: None,
         }
     }
 
@@ -2747,6 +2755,38 @@ impl VideoHandler {
         }
     }
 
+    // Keep a failed texture path disabled across display refreshes, for this
+    // codec and session only. A new decoder cannot consume queued delta frames.
+    #[cfg(feature = "single-media")]
+    fn retry_in_memory(&mut self) -> bool {
+        let format = self.decoder.format();
+        if self.memory_formats.contains(&format) {
+            return false;
+        }
+        self.memory_formats.push(format);
+        self.reset(None);
+        if !self.decoder.valid() {
+            return false;
+        }
+        self.awaiting_reference = Some(std::time::Instant::now());
+        true
+    }
+
+    #[cfg(feature = "single-media")]
+    fn waiting_for_reference(&mut self, vf: &VideoFrame) -> bool {
+        use video_frame::Union::*;
+        let Some(since) = self.awaiting_reference else { return false };
+        if CodecFormat::from(vf) == self.decoder.format()
+            && since.elapsed() < std::time::Duration::from_secs(2)
+            && matches!(&vf.union, Some(H264s(f) | H265s(f))
+                if !f.frames.first().is_some_and(|p| p.key && !p.data.is_empty()))
+        {
+            return true;
+        }
+        self.awaiting_reference = None;
+        false
+    }
+
     /// Reset the decoder, change format if it is Some
     pub fn reset(&mut self, format: Option<CodecFormat>) {
         log::info!(
@@ -2757,6 +2797,8 @@ impl VideoHandler {
         self.rgb.set_align(crate::get_dst_align_rgba());
         let luid = Self::get_adapter_luid();
         let format = format.unwrap_or(self.decoder.format());
+        #[cfg(feature = "single-media")]
+        let luid = if self.memory_formats.contains(&format) { None } else { luid };
         self.decoder = Decoder::new(format, luid);
         self.fail_counter = 0;
         self.first_frame = true;
@@ -4076,6 +4118,10 @@ impl PendingVideo {
             .map(|span| span / (self.len() - 1) as u32);
         let (age_ms, present_ms) = match interval {
             Some(gap) if self.len() >= 3 && gap <= Duration::from_micros(11_112) => (20, 16),
+            #[cfg(feature = "single-media")]
+            Some(gap) if gap <= Duration::from_micros(11_112) => (24, 12),
+            #[cfg(feature = "single-media")]
+            Some(gap) if self.len() >= 3 && gap <= Duration::from_millis(17) => (26, 20),
             Some(gap) if gap <= Duration::from_millis(17) => (32, 24),
             _ => (60, 40),
         };
@@ -4152,7 +4198,7 @@ pub fn start_video_thread<F, T>(
     discard_queue: Arc<RwLock<bool>>,
     video_callback: F,
 ) where
-    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool, std::time::Duration) + Send,
+    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool, std::time::Duration, Option<std::time::Duration>) + Send,
     T: InvokeUiSession,
 {
     let mut video_callback = video_callback;
@@ -4219,6 +4265,8 @@ pub fn start_video_thread<F, T>(
                                 continue;
                             }
                         };
+                        let pipeline = enqueued.filter(|_| (1..=5_000_000).contains(&vf.sender_pipeline_us))
+                            .map(|at| (at, Duration::from_micros(vf.sender_pipeline_us as u64)));
                         let enqueued = enqueued.filter(|_| crate::video_timing::enabled());
                         queued.finish(enqueued);
                         if let Some(at) = enqueued {
@@ -4248,6 +4296,12 @@ pub fn start_video_thread<F, T>(
                         let format = CodecFormat::from(&vf);
                         if video_handler.is_none() {
                             let mut handler = VideoHandler::new(format, display);
+                            #[cfg(feature = "single-media")]
+                            if format == CodecFormat::VP9 && !handler.decoder.valid() {
+                                session.msgbox("error", "Connection Error", "CPU 兼容解码初始化失败，请重新连接或使用旧包。", "");
+                                session.close();
+                                return;
+                            }
                             let record_state = session.lc.read().unwrap().record_state;
                             let record_permission = session.lc.read().unwrap().record_permission;
                             let id = session.lc.read().unwrap().id.clone();
@@ -4257,6 +4311,10 @@ pub fn start_video_thread<F, T>(
                             video_handler = Some(handler);
                         }
                         if let Some(handler) = video_handler.as_mut() {
+                            #[cfg(feature = "single-media")]
+                            if handler.waiting_for_reference(&vf) {
+                                continue;
+                            }
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
@@ -4274,6 +4332,10 @@ pub fn start_video_thread<F, T>(
                                 if let Some(result) = vf.union.as_ref()
                                     .and_then(|frame| handler.decoder.advance_ram_delta(frame))
                                 {
+                                    // As for VRAM, present the next frame even if the
+                                    // memory decoder drains several deltas in one tick.
+                                    #[cfg(feature = "single-media")]
+                                    { presented = None; }
                                     if !matches!(result, Ok(true)) {
                                         handler.fail_counter += 1;
                                         session.refresh_video(display as _);
@@ -4290,6 +4352,15 @@ pub fn start_video_thread<F, T>(
                             let decode_start = std::time::Instant::now();
                             let result = handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma);
                             let decode_elapsed = decode_start.elapsed();
+                            #[cfg(all(windows, feature = "single-media"))]
+                            if handler.fail_counter >= MAX_DECODE_FAIL_COUNTER
+                                && handler.decoder.diagnostic_backend() == "gpu_vram"
+                                && handler.retry_in_memory()
+                            {
+                                log::warn!("Retry {format:?} via memory output after texture decode failure");
+                                session.refresh_video(display as _);
+                                continue;
+                            }
                             if crate::video_timing::enabled() {
                                 decode.record(decode_elapsed);
                             }
@@ -4340,6 +4411,7 @@ pub fn start_video_thread<F, T>(
                                         handler.texture.texture,
                                         pixelbuffer,
                                         decode_elapsed,
+                                        pipeline.map(|(at, sender)| sender + at.elapsed()),
                                     );
 
                                     #[cfg(all(windows, feature = "hwcodec", feature = "flutter"))]
@@ -4498,6 +4570,29 @@ fn fps_calculate(
         *count = 0;
         *duration = Duration::ZERO;
     }
+}
+
+#[cfg(all(test, windows, feature = "single-media"))]
+#[test]
+fn memory_retry_waits_for_reference_and_survives_reset() {
+    use base::message_proto::{EncodedVideoFrame, EncodedVideoFrames};
+    let mut handler = VideoHandler::new(CodecFormat::H264, 0);
+    assert!(handler.retry_in_memory());
+    handler.reset(None);
+    assert!(handler.decoder.valid());
+    assert_ne!(handler.decoder.diagnostic_backend(), "gpu_vram");
+    assert!(!handler.retry_in_memory());
+    let mut frame = VideoFrame::default();
+    let mut packets = EncodedVideoFrames::default();
+    packets.frames.push(EncodedVideoFrame { data: vec![1].into(), ..Default::default() });
+    frame.set_h264s(packets.clone());
+    assert!(handler.waiting_for_reference(&frame));
+    packets.frames[0].key = true;
+    frame.set_h264s(packets);
+    assert!(!handler.waiting_for_reference(&frame));
+    handler.reset(Some(CodecFormat::H265));
+    assert!(handler.retry_in_memory());
+    assert!(!handler.waiting_for_reference(&frame));
 }
 
 #[cfg(test)]

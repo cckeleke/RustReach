@@ -198,8 +198,8 @@ impl Encoder {
             EncodingUpdate::Check => {}
         }
 
-        let vp8_useable = decodings.len() > 0 && decodings.iter().all(|(_, s)| s.ability_vp8 > 0);
-        let av1_useable = decodings.len() > 0
+        let vp8_useable = !cfg!(feature = "single-media") && decodings.len() > 0 && decodings.iter().all(|(_, s)| s.ability_vp8 > 0);
+        let av1_useable = !cfg!(feature = "single-media") && decodings.len() > 0
             && decodings.iter().all(|(_, s)| s.ability_av1 > 0)
             && !disable_av1();
         let _all_support_h264_decoding =
@@ -227,7 +227,7 @@ impl Encoder {
         let mut h264hw_encoding: Option<String> = None;
         #[allow(unused_mut)]
         let mut h265hw_encoding: Option<String> = None;
-        #[cfg(feature = "hwcodec")]
+        #[cfg(all(feature = "hwcodec", not(feature = "single-media")))]
         if enable_hwcodec_option() {
             if _all_support_h264_decoding {
                 h264hw_encoding =
@@ -394,7 +394,13 @@ impl Encoder {
             .into(),
             ..Default::default()
         };
-        #[cfg(feature = "hwcodec")]
+        #[cfg(feature = "single-media")]
+        {
+            encoding.vp8 = false;
+            encoding.av1 = false;
+            encoding.i444 = Default::default();
+        }
+        #[cfg(all(feature = "hwcodec", not(feature = "single-media")))]
         if enable_hwcodec_option() {
             encoding.h264 |= HwRamEncoder::try_get(CodecFormat::H264).is_some();
             encoding.h265 |= HwRamEncoder::try_get(CodecFormat::H265).is_some();
@@ -405,6 +411,12 @@ impl Encoder {
             encoding.h265 |= VRamEncoder::available(CodecFormat::H265).len() > 0;
         }
         encoding
+    }
+
+    #[cfg(feature = "single-media")]
+    pub fn peer_accepts_vp9() -> bool {
+        let peers = PEER_DECODINGS.lock().unwrap();
+        !peers.is_empty() && peers.values().all(|p| p.ability_vp9 > 0)
     }
 
     pub fn usable_encoding() -> Option<SupportedEncoding> {
@@ -503,7 +515,18 @@ impl Decoder {
             prefer_chroma: prefer_chroma.into(),
             ..Default::default()
         };
-        #[cfg(feature = "hwcodec")]
+        #[cfg(feature = "single-media")]
+        {
+            decoding.ability_vp8 = 0;
+            decoding.ability_vp9 = 1;
+            decoding.ability_av1 = 0;
+            decoding.i444 = Default::default();
+            decoding.prefer_chroma = Chroma::I420.into();
+            if !matches!(prefer, PreferCodec::H264 | PreferCodec::H265 | PreferCodec::VP9) {
+                decoding.prefer = PreferCodec::Auto.into();
+            }
+        }
+        #[cfg(all(feature = "hwcodec", not(feature = "single-media")))]
         {
             decoding.ability_h264 |= if HwRamDecoder::try_get(CodecFormat::H264).is_some() {
                 1
@@ -528,6 +551,21 @@ impl Decoder {
             } else {
                 0
             };
+        }
+        #[cfg(feature = "single-media")]
+        {
+            // A software HEVC decoder must not displace hardware AVC in Auto.
+            let avc = HwRamDecoder::try_get(CodecFormat::H264);
+            let hevc = HwRamDecoder::try_get(CodecFormat::H265);
+            let hw = |info: &hwcodec::ffmpeg_ram::CodecInfo| {
+                info.hwdevice != hwcodec::ffmpeg::AVHWDeviceType::AV_HWDEVICE_TYPE_NONE
+            };
+            decoding.ability_h264 |= avc.as_ref().is_some_and(hw) as i32;
+            decoding.ability_h265 |= hevc.as_ref().is_some_and(hw) as i32;
+            if decoding.ability_h264 == 0 && decoding.ability_h265 == 0 {
+                decoding.ability_h264 = avc.is_some() as i32;
+                decoding.ability_h265 = hevc.is_some() as i32;
+            }
         }
         #[cfg(feature = "mediacodec")]
         if enable_hwcodec_option() {
@@ -569,6 +607,9 @@ impl Decoder {
         let mut valid = false;
 
         match format {
+            #[cfg(feature = "single-media")]
+            CodecFormat::VP8 | CodecFormat::AV1 => (),
+            #[cfg(not(feature = "single-media"))]
             CodecFormat::VP8 => {
                 match VpxDecoder::new(VpxDecoderConfig {
                     codec: VpxVideoCodecId::VP8,
@@ -587,6 +628,7 @@ impl Decoder {
                 }
                 valid = vp9.is_some();
             }
+            #[cfg(not(feature = "single-media"))]
             CodecFormat::AV1 => {
                 match AomDecoder::new() {
                     Ok(v) => av1 = Some(v),
@@ -989,7 +1031,12 @@ pub fn enable_directx_capture() -> bool {
 #[cfg(windows)]
 pub fn allow_d3d_render() -> bool {
     use base::config::keys::OPTION_ALLOW_D3D_RENDER as OPTION;
-    option2bool(OPTION, &hbb_common::config::LocalConfig::get_option(OPTION))
+    let value = hbb_common::config::LocalConfig::get_option(OPTION);
+    #[cfg(feature = "single-media")]
+    if value.is_empty() {
+        return true;
+    }
+    option2bool(OPTION, &value)
 }
 
 pub const BR_BEST: f32 = 1.5;

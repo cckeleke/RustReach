@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show translate, reloadAllWindows;
 import '../../utils/builtin_plugin.dart';
+import '../../utils/display_enhance_stub.dart'
+    if (dart.library.io) '../../utils/display_enhance.dart';
 import 'stage1_settings_panel.dart' show Stage1SettingSwitch;
 
 import 'plugin_inbox_stub.dart' if (dart.library.io) 'plugin_github.dart'
@@ -25,7 +27,9 @@ class SettingsPluginCenter extends StatefulWidget {
       this.pickFile,
       this.inspect,
       this.save,
+      this.hasDisplayFx,
       this.load});
+  final Future<bool> Function()? hasDisplayFx;
   final SettingsPluginCapabilities? capabilities;
   final Future<String?> Function()? pickFile;
   final Future<PluginPackage> Function(String)? inspect;
@@ -37,6 +41,41 @@ class SettingsPluginCenter extends StatefulWidget {
 }
 
 class _SettingsPluginCenterState extends State<SettingsPluginCenter> {
+  bool _fx = false, _savingFx = false;
+
+  Future<void> _readFx() async {
+    final available = widget.hasDisplayFx == null
+        ? await displayPayload() != null
+        : await widget.hasDisplayFx!();
+    if (mounted && available) {
+      setState(() {
+        _fx = true;
+      });
+    }
+  }
+
+  Future<void> _changeFx(int bit, bool value) async {
+    if (_savingFx) return;
+    setState(() => _savingFx = true);
+    try {
+      await saveDisplayFlag(bit, value);
+      unawaited(reloadAllWindows().catchError((Object _) {
+        if (mounted) {
+          setState(() => _notice = t('已保存，请重开会话以刷新。', 'Saved. Reopen the session to refresh.'));
+        }
+      }));
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _error = true;
+          _notice = t('请核对开关状态并重新打开会话。', 'Check settings and reopen the session.');
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _savingFx = false);
+    }
+  }
+
   final _search = TextEditingController();
   bool _grid = true, _busy = false, _hover = false;
   List<PluginPackage> _saved = [];
@@ -73,6 +112,7 @@ class _SettingsPluginCenterState extends State<SettingsPluginCenter> {
   void initState() {
     super.initState();
     _restore();
+    _readFx();
   }
 
   Future<void> _restore() async {
@@ -222,7 +262,10 @@ class _SettingsPluginCenterState extends State<SettingsPluginCenter> {
                 Text(
                     '${t("声明权限", "Declared permissions")}  ${item.permissions.isEmpty ? t("无", "None") : item.permissions.join(" · ")}'),
                 const SizedBox(height: 12),
-                Text(t('以上信息由插件包声明。只保存原包，不执行代码或授予权限。不同版本会分别保留。',
+                if (item.basename == enhanceFile)
+                  Text(t('已核对画面增强包。导入后可在插件中心开启，开启时会在本机 GPU 上运行着色器。',
+                      'Verified display shaders. Enable in the plugin center to run on your GPU.'))
+                else Text(t('以上信息由插件包声明。只保存原包，不执行代码或授予权限。不同版本会分别保留。',
                     'Package details are self-declared. Only the ZIP is saved. No code runs or permissions are granted. Versions are kept separately.')),
               ]),
           actions: [
@@ -237,6 +280,7 @@ class _SettingsPluginCenterState extends State<SettingsPluginCenter> {
       );
       if (confirmed != true || !mounted) return;
       await (widget.save ?? savePlugin)(item);
+      if (item.basename == enhanceFile) await _readFx();
       if (!mounted) return;
       _search.clear();
       setState(() {
@@ -244,7 +288,9 @@ class _SettingsPluginCenterState extends State<SettingsPluginCenter> {
           item.metadata,
           ..._saved.where((p) => p.basename != item.basename)
         ];
-        _notice = t('已保存到本地，尚未启用。', 'Saved locally. Not enabled.');
+        _notice = item.basename == enhanceFile
+            ? t('已导入，请在下方「画面增强」中设置。', 'Imported. See Display enhancement below.')
+            : t('已保存到本地，尚未启用。', 'Saved locally. Not enabled.');
       });
     } catch (e) {
       if (_transfer?.isCompleted == true) return;
@@ -265,8 +311,8 @@ class _SettingsPluginCenterState extends State<SettingsPluginCenter> {
           'size' => t('插件包不能超过 32 MB。', 'Package exceeds 32 MB.'),
           'manifest' => t('ZIP 根目录需有有效的 plugin.json。',
               'A valid plugin.json is required at the ZIP root.'),
-          'entry' => t('找不到声明的 JS 或 DLL 入口。',
-              'The declared JS or DLL entry was not found.'),
+          'entry' => t('插件入口缺失或画面增强包校验失败。',
+              'Missing plugin entry or unverified display package.'),
           'archive' =>
             t('压缩包已损坏、加密或包含不支持的路径。', 'Invalid, encrypted or unsupported ZIP.'),
           'duplicate' => t('此版本已导入，原包保持不变。',
@@ -346,7 +392,10 @@ class _SettingsPluginCenterState extends State<SettingsPluginCenter> {
                 .toLowerCase()
                 .contains(query))
             .toList();
+        final showFx = _fx && '画面增强 超分 放大锐化 补帧 display enhancement upscale interpolation'
+            .contains(query);
         final local = _saved
+            .where((e) => !_fx || e.basename != enhanceFile)
             .where((e) => '${e.name} ${e.author} ${e.id} ${e.version}'
                 .toLowerCase()
                 .contains(query))
@@ -619,6 +668,32 @@ class _SettingsPluginCenterState extends State<SettingsPluginCenter> {
                                   ]);
                             }),
                           ],
+                          if (showFx)
+                            Stage1SettingsCard(
+                              title: t('画面增强', 'Display enhancement'),
+                              children: [
+                                for (final bit in [1, 2])
+                                  ListTile(
+                                    title: Text(bit == 1
+                                        ? t('超分锐化', 'Upscale and sharpen')
+                                        : t('运动补帧', 'Motion interpolation')),
+                                    subtitle: Text(bit == 1
+                                        ? t('最高放大至 1.5 倍，改善低分辨率画面的边缘。', 'Enhance edges at up to 1.5× resolution.')
+                                        : t('在两帧之间估算画面，可能增加延迟或拖影。', 'Estimate intermediate frames. May add lag or ghosting.')),
+                                    trailing: Stage1SettingSwitch(
+                                      key: ValueKey('rr-display-$bit'),
+                                      value: (displayFlags() & bit) != 0,
+                                      onChanged: _savingFx ? null : (v) => _changeFx(bit, v),
+                                    ),
+                                  ),
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                                  child: Text(t('仅适用于 Windows 主控端 D3D11 纹理显示。条件不满足时显示原画，帧率统计只计真实帧。',
+                                      'Windows D3D11 texture output only. Falls back to original frames. FPS counts real frames only.'),
+                                      style: theme.textTheme.bodySmall),
+                                ),
+                              ],
+                            ),
                           if (local.isNotEmpty)
                             Stage1SettingsCard(
                                 title: t('本地插件包', 'Local packages'),
@@ -640,7 +715,7 @@ class _SettingsPluginCenterState extends State<SettingsPluginCenter> {
                                               '${p.id} · ${t("未启用", "Inactive")}\n${t("声明权限", "Declared permissions")} · ${p.permissions.isEmpty ? t("无", "None") : p.permissions.join(", ")}')
                                         ]),
                                 ]),
-                          if (results.isEmpty &&
+                          if (!showFx && results.isEmpty &&
                               local.isEmpty &&
                               query.isNotEmpty)
                             Padding(

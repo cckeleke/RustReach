@@ -1257,6 +1257,10 @@ pub fn main_http_request(url: String, method: String, body: Option<String>, head
 }
 
 pub fn main_get_local_option(key: String) -> SyncReturn<String> {
+    #[cfg(all(windows, feature = "single-media"))]
+    if key == keys::OPTION_ALLOW_D3D_RENDER {
+        return SyncReturn(if scrap::codec::allow_d3d_render() { "Y" } else { "N" }.into());
+    }
     SyncReturn(get_local_option(key))
 }
 
@@ -1300,6 +1304,10 @@ pub fn main_set_env(key: String, value: Option<String>) -> SyncReturn<()> {
 pub fn main_set_local_option(key: String, value: String) {
     let is_texture_render_key = key.eq(keys::OPTION_TEXTURE_RENDER);
     let is_d3d_render_key = key.eq(keys::OPTION_ALLOW_D3D_RENDER);
+    // Flutter encodes a disabled allow-* switch as empty. Persist explicit
+    // opt-out separately from an unset preference in the new engine.
+    #[cfg(all(windows, feature = "single-media"))]
+    let value = if is_d3d_render_key && value.is_empty() { "N".into() } else { value };
     set_local_option(key, value.clone());
     let is_render_target =
         |session: &crate::flutter::FlutterSession| session.is_default() || session.is_view_camera();
@@ -1914,7 +1922,12 @@ pub fn main_has_vram() -> SyncReturn<bool> {
 
 pub fn main_supported_hwdecodings() -> SyncReturn<String> {
     let decoding = supported_hwdecodings();
-    let msg = HashMap::from([("h264", decoding.0), ("h265", decoding.1)]);
+    let msg = HashMap::from([
+        ("h264", decoding.0),
+        ("h265", decoding.1),
+        ("vp8", !cfg!(feature = "single-media")),
+        ("av1", !cfg!(feature = "single-media")),
+    ]);
 
     SyncReturn(serde_json::ser::to_string(&msg).unwrap_or("".to_owned()))
 }

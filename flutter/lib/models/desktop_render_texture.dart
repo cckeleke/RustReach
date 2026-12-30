@@ -175,6 +175,9 @@ class TextureModel {
     _control[display]?.setGpuTextureId(id);
   }
 
+  bool get hasGpuOutput => _control.values.any(
+      (c) => c.isGpuTexture && c.gpuTextureId >= 0);
+
   RxInt getTextureId(int display) {
     ensureControl(display);
     return _control[display]!.textureID;

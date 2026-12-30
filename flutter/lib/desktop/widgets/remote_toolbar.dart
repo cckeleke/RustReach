@@ -24,6 +24,7 @@ import '../../models/platform_model.dart';
 import '../../common/shared_state.dart';
 import '../../utils/session_mini_window.dart';
 import '../../utils/builtin_plugin.dart';
+import 'session_display_fx.dart';
 import './popup_menu.dart';
 import '../pages/desktop_home_page.dart' show DesktopHomePage;
 import 'stage1_home_style.dart';
@@ -1085,6 +1086,8 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
           ffi: ffi, menuChildrenGetter: (_) => [
             Obx(() => CkbMenuButton(value: pin, ffi: ffi,
                 onChanged: (_) => widget.state.switchPin(), child: Text(translate('Pin Toolbar')))),
+            if (remote && display && isWindows && !isWeb)
+              SessionDisplayFx(zh: zh, gpu: ffi.textureModel.hasGpuOutput),
             if (keyboard && isWindows && !isWeb && pi.platform == kPeerPlatformWindows &&
                 versionCmp(pi.version, '1.2.0') >= 0 &&
                 (sessionDuoEnabled || (ffiModel.viewOnly && ffiModel.showMyCursor)))

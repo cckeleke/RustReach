@@ -229,7 +229,14 @@ impl<'a> StaticRefresh<'a> {
                 let interval = if matches!(self.codec_format, CodecFormat::VP8 | CodecFormat::VP9)
                     || (self.repeat_output_counter == 0 && self.repeat_no_outputs == 0)
                 {
-                    INITIAL_REPEAT_INTERVAL.max(spf)
+                    let initial = INITIAL_REPEAT_INTERVAL;
+                    #[cfg(all(windows, feature = "single-media"))]
+                    let initial = if self.has_texture && self.repeat_no_outputs == 0 {
+                        Duration::from_millis(55)
+                    } else {
+                        initial
+                    };
+                    initial.max(spf)
                 } else {
                     spf
                 };
@@ -604,7 +611,15 @@ mod tests {
             refresh.on_frame(&EncodeInput::Texture((texture, 0)));
         }
         refresh.on_encoded(true);
-        refresh.elapsed_since_encode = Duration::from_secs(1);
+        #[cfg(feature = "single-media")]
+        {
+            refresh.elapsed_since_encode = Duration::from_millis(54);
+            attempt(&mut refresh, &calls, &[], Duration::from_millis(16));
+            assert_eq!(calls.get(), 0);
+            refresh.elapsed_since_encode = Duration::from_millis(55);
+        }
+        #[cfg(not(feature = "single-media"))]
+        { refresh.elapsed_since_encode = Duration::from_secs(1); }
         attempt(&mut refresh, &calls, &[], Duration::from_millis(16));
         assert_eq!(calls.get(), 1);
 

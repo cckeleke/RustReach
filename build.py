@@ -320,6 +320,8 @@ def get_features(args):
     features = ['inline'] if not args.flutter else []
     if os.environ.get('RUSTREACH_PERF_TEST') == '1':
         features.append('perf-diagnostics')
+        if os.environ.get('RUSTREACH_SINGLE_MEDIA') == '1':
+            features.append('single-media')
     if args.hwcodec:
         features.append('hwcodec')
     if args.vram:

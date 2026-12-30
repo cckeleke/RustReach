@@ -487,6 +487,19 @@ impl VideoQoS {
         }) {
             return 1.0;
         }
+        // A stable WAN may have a higher base RTT than a LAN. Keep the
+        // selected balanced rate during motion, but never boost it here.
+        #[cfg(feature = "single-media")]
+        if busy && target == BR_BALANCED && self.users.values().all(|u| {
+            let d = &u.delay;
+            d.good_samples >= 3 && d.stall_ticks == 0
+                && d.delay_history.len() == HISTORY_DELAY_LEN
+                && d.rtt_calculator.get_rtt().is_some_and(|base| {
+                    base <= 60 && d.delay_history.iter().all(|&ms| ms <= base + 8)
+                })
+        }) {
+            return target;
+        }
         if busy { target.min(BR_SPEED) } else { target }
     }
 
@@ -810,7 +823,7 @@ impl VideoQoS {
     }
 
     #[inline]
-    fn highest_fps(&self) -> u32 {
+    pub(super) fn highest_fps(&self) -> u32 {
         self.users
             .values()
             .map(|u| u.fps_cap())
@@ -903,9 +916,20 @@ impl VideoQoS {
         let current_ratio = self.ratio;
         let current_bitrate = self.bitrate();
 
-        // Calculate ratio for adding 150kbps bandwidth
-        let ratio_add_150kbps = if current_bitrate > 0 {
-            Some((current_bitrate + 150) as f32 * current_ratio / current_bitrate as f32)
+        // Recover detail faster only below the requested rate. Keep the usual
+        // probe above target, for multiple viewers, and on uncertain links.
+        let step = if cfg!(feature = "single-media") && self.users.len() == 1
+            && dynamic_screen && max_delay < 25 && current_ratio >= BR_SPEED
+            && current_ratio < target_ratio
+            && self.users.values().all(|u| u.delay.good_samples >= 3 && u.delay.stall_ticks == 0)
+        {
+            (current_bitrate / 10).clamp(150, 500)
+        } else {
+            150
+        };
+
+        let ratio_add_step = if current_bitrate > 0 {
+            Some(current_bitrate.saturating_add(step) as f32 * current_ratio / current_bitrate as f32)
         } else {
             None
         };
@@ -936,13 +960,14 @@ impl VideoQoS {
         }
 
         // Limit quality increase rate for better stability
-        if let Some(ratio_add_150kbps) = ratio_add_150kbps {
-            if v > ratio_add_150kbps
-                && ratio_add_150kbps > current_ratio
+        if let Some(next_ratio) = ratio_add_step {
+            if v > next_ratio
+                && next_ratio > current_ratio
                 && (current_ratio >= BR_SPEED || !dynamic_screen)
             {
-                v = ratio_add_150kbps;
+                v = next_ratio;
             }
+            if step > 150 { v = v.min(target_ratio); }
         }
 
         if reduction.is_some() {
@@ -1092,6 +1117,20 @@ mod tests {
         assert_eq!(qos.background_limits(), None);
     }
 
+    #[cfg(all(windows, feature = "single-media"))]
+    #[test]
+    fn stable_wan_keeps_balanced_motion_until_queue_grows() {
+        let mut q = VideoQoS::default();
+        q.users.insert(1, UserData::default());
+        q.new_display("screen".into());
+        q.set_support_changing_quality("screen", true);
+        for ms in [34, 36, 35, 37, 34, 36] { q.user_network_delay(1, ms); }
+        assert_eq!(q.desktop_ratio(BR_BALANCED, true, BR_SPEED), BR_BALANCED);
+        assert_eq!(q.desktop_ratio(0.35, true, BR_SPEED), 0.35);
+        q.user_network_delay(1, 51);
+        assert_eq!(q.desktop_ratio(BR_BALANCED, true, BR_BALANCED), BR_SPEED);
+    }
+
     fn stable_qos() -> VideoQoS {
         let mut qos = VideoQoS::default();
         qos.advance_ms(2000);
@@ -1225,6 +1264,27 @@ mod tests {
             current = qos.desktop_ratio(BR_BALANCED, false, current);
             assert_eq!(current, expected, "delay={ms}");
         }
+    }
+
+    #[cfg(feature = "single-media")]
+    #[test]
+    fn healthy_single_stream_recovers_detail_without_overshooting() {
+        let mut qos = stable_qos();
+        qos.abr_config = true;
+        qos.store_bitrate(4000);
+        qos.ratio = BR_SPEED;
+        qos.adjust_ratio(true);
+        assert!((qos.ratio - BR_SPEED * 1.1).abs() < 0.0001);
+        qos.ratio = BR_BALANCED - 0.01;
+        qos.adjust_ratio(true);
+        assert_eq!(qos.ratio, BR_BALANCED);
+        qos.ratio = BR_SPEED;
+        qos.adjust_ratio(false);
+        assert!((qos.ratio - BR_SPEED * 1.0375).abs() < 0.0001);
+        qos.ratio = BR_SPEED;
+        qos.users.get_mut(&1).unwrap().delay.stall_ticks = 1;
+        qos.adjust_ratio(true);
+        assert!((qos.ratio - BR_SPEED * 1.0375).abs() < 0.0001);
     }
 
     #[test]

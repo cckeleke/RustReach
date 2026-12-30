@@ -610,6 +610,12 @@ fn get_capturer(
     }
 }
 
+#[cfg(feature = "single-media")]
+mod single;
+#[cfg(feature = "single-media")]
+use single::run;
+
+#[cfg(not(feature = "single-media"))]
 fn run(vs: VideoService) -> ResultType<()> {
     let mut _raii = Raii::new(vs.idx, vs.sp.name());
     // Wayland only support one video capturer for now. It is ok to call ensure_inited() here.
@@ -956,7 +962,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         #[cfg(all(windows, feature = "vram"))]
         if let Some(worker) = &threaded_gpu {
             worker.check(&sp, codec_format)?;
-            worker.collect(
+            let _ = worker.collect(
                 &mut send_counter,
                 #[cfg(feature = "perf-diagnostics")]
                 performance.as_mut(),

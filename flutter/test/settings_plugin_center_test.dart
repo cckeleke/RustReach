@@ -1,3 +1,4 @@
+import 'package:flutter_hbb/desktop/widgets/session_display_fx.dart';
 import 'package:flutter_hbb/desktop/widgets/plugin_github.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -168,6 +169,88 @@ void main() {
     expect(saved.map((e) => e.version), ['1.0.0', '1.1.0']);
     expect(saved.first.bytes, isEmpty);
   });
+  testWidgets('more menu stays open while switching effects', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: MenuBar(children: [
+      SubmenuButton(menuChildren: [
+        SessionDisplayFx(zh: true, gpu: true,
+            available: () async => true, apply: () async {}),
+      ], child: const Text('…')),
+    ]))));
+    await tester.tap(find.text('…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('运动补帧'));
+    await tester.pumpAndSettle();
+    expect(find.text('超分锐化'), findsOneWidget);
+    expect(tester.widgetList<CheckboxMenuButton>(
+        find.byType(CheckboxMenuButton)).last.value, isTrue);
+  });
+
+  testWidgets('session menu applies both effects and shares plugin settings',
+      (tester) async {
+    var updates = 0;
+    Widget menu(bool valid, bool gpu) => MaterialApp(
+        home: Scaffold(
+            body: SizedBox(width: 240, child: SessionDisplayFx(
+                key: ValueKey(valid), zh: true, gpu: gpu,
+                available: () async => valid, apply: () async { updates++; }))));
+    await tester.pumpWidget(menu(false, true));
+    await tester.pumpAndSettle();
+    expect(find.text('超分锐化'), findsNothing);
+    await tester.pumpWidget(menu(true, true));
+    await tester.pumpAndSettle();
+    for (final label in ['超分锐化', '运动补帧', '超分锐化']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    expect(updates, 3);
+    await tester.tap(find.textContaining('补帧上限'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1.5×'), findsOneWidget);
+    await tester.tap(find.text('超分锐化'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('锐化强度'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('强  ↻'), findsOneWidget);
+    await tester.tap(find.text('超分锐化'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(menu(true, false));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('当前未使用 D3D11'), findsOneWidget);
+    final buttons = tester.widgetList<CheckboxMenuButton>(
+        find.byType(CheckboxMenuButton)).toList();
+    expect(buttons.first.onChanged, isNull);
+    expect(buttons.last.onChanged, isNotNull);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SettingsPluginCenter(
+        load: () async => [], hasDisplayFx: () async => true))));
+    await tester.pumpAndSettle();
+    for (final bit in [1, 2]) {
+      expect(tester.widget<Stage1SettingSwitch>(
+          find.byKey(ValueKey('rr-display-$bit'))).value, bit == 2);
+    }
+  });
+
+  testWidgets('display effects default off, toggle independently and persist', (tester) async {
+    Widget page() => MaterialApp(home: Scaffold(body: SettingsPluginCenter(
+      load: () async => [], hasDisplayFx: () async => true)));
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    final scale = find.byKey(const ValueKey('rr-display-1'));
+    final mid = find.byKey(const ValueKey('rr-display-2'));
+    bool on(Finder f) => tester.widget<Stage1SettingSwitch>(f).value;
+    expect(on(scale) || on(mid), isFalse);
+    for (final f in [scale, mid, scale]) {
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(page());
+    await tester.pumpAndSettle();
+    expect(on(scale), isFalse);
+    expect(on(mid), isTrue);
+  });
+
   testWidgets('independent switches persist and do not expand the card',
       (tester) async {
     Widget page() => MaterialApp(

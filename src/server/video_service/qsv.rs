@@ -17,6 +17,7 @@ pub(super) fn fallback(sp: &GenericService, codec: CodecFormat) {
 }
 
 extern "C" {
+    #[cfg(not(feature = "single-media"))]
     fn rr_qsv_open(
         dev: *mut c_void,
         sw: i32,
@@ -27,6 +28,17 @@ extern "C" {
         fps: i32,
         hevc: i32,
     ) -> *mut c_void;
+    #[cfg(feature = "perf-diagnostics")]
+    fn rr_media_open(
+        pool: *mut c_void,
+        w: i32,
+        h: i32,
+        kbps: i32,
+        fps: i32,
+        hevc: i32,
+    ) -> *mut c_void;
+    #[cfg(feature = "perf-diagnostics")]
+    fn rr_media_blit_us(s: *mut c_void) -> u64;
     #[cfg(feature = "perf-diagnostics")]
     fn rr_qsv_cost(s: *mut c_void, submit: *mut u64, packet: *mut u64);
     fn rr_qsv_mode(s: *mut c_void) -> i32;
@@ -56,6 +68,11 @@ impl Surface {
         unsafe { rr_qsv_cost(self.handle, &mut submit, &mut packet) };
         (submit, packet)
     }
+    #[cfg(feature = "perf-diagnostics")]
+    pub(super) fn capture_blit(&self) -> Duration {
+        Duration::from_micros(unsafe { rr_media_blit_us(self.handle) })
+    }
+
     pub(super) fn mode(&self) -> i32 {
         unsafe { rr_qsv_mode(self.handle) }
     }
@@ -121,6 +138,19 @@ pub(super) unsafe fn open(
     fps: u32,
     rate: u32,
 ) -> Option<(Encoder, Rc<Surface>)> {
+    open_worker(cfg, format, native, fps, rate, std::ptr::null_mut())
+}
+
+// SAFETY: a non-null pool belongs to this capture device. The worker
+// publishes it to the producer only after codec initialization completes.
+pub(super) unsafe fn open_worker(
+    cfg: &EncoderCfg,
+    format: CodecFormat,
+    native: (usize, usize),
+    fps: u32,
+    rate: u32,
+    _pool: *mut c_void,
+) -> Option<(Encoder, Rc<Surface>)> {
     let EncoderCfg::VRAM(cfg) = cfg else {
         return None;
     };
@@ -142,16 +172,40 @@ pub(super) unsafe fn open(
         return None;
     }
     let fps = fps.min(120);
-    let handle = rr_qsv_open(
-        cfg.device.device,
-        native.0 as _,
-        native.1 as _,
-        w as _,
-        h as _,
-        rate as _,
-        fps as _,
-        hevc as i32,
-    );
+    #[cfg(feature = "perf-diagnostics")]
+    #[cfg(feature = "single-media")]
+    let experimental = !_pool.is_null();
+    #[cfg(all(feature = "perf-diagnostics", not(feature = "single-media")))]
+    let experimental = !_pool.is_null()
+        && std::env::var("RUSTREACH_MEDIA_ENGINE").as_deref() == Ok("experimental");
+    #[cfg(feature = "perf-diagnostics")]
+    let candidate = if experimental {
+        let handle = rr_media_open(_pool, w as _, h as _, rate as _, fps as _, hevc as _);
+        let path = if handle.is_null() { "fallback" } else { "nv12" };
+        crate::video_timing::metric(format_args!("pacing media_engine={path} codec={format:?}"));
+        handle
+    } else {
+        std::ptr::null_mut()
+    };
+    #[cfg(not(feature = "perf-diagnostics"))]
+    let candidate = std::ptr::null_mut::<c_void>();
+    #[cfg(feature = "single-media")]
+    let handle = candidate;
+    #[cfg(not(feature = "single-media"))]
+    let handle = if candidate.is_null() {
+        rr_qsv_open(
+            cfg.device.device,
+            native.0 as _,
+            native.1 as _,
+            w as _,
+            h as _,
+            rate as _,
+            fps as _,
+            hevc as i32,
+        )
+    } else {
+        candidate
+    };
     if handle.is_null() {
         return None;
     }

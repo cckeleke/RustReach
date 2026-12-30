@@ -1209,6 +1209,7 @@ impl Connection<'_> {
                     if measure {
                         queue_time.record(instant.elapsed());
                     }
+                    #[cfg(not(feature = "single-media"))]
                     if !conn.video_ack_required {
                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
                             video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
@@ -1220,6 +1221,13 @@ impl Connection<'_> {
                         break;
                     }
                     write_time.finish(started);
+                    // Keep only the latest raw frame while the socket is blocked.
+                    #[cfg(feature = "single-media")]
+                    if !conn.video_ack_required {
+                        if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                            video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
+                        }
+                    }
                 },
                 Some((instant, value)) = rx.recv() => {
                     let latency = instant.elapsed().as_millis() as i64;

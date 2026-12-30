@@ -12,7 +12,7 @@ export 'plugin_package.dart';
 const maxPluginZip = 32 * 1024 * 1024;
 const _maxManifest = 64 * 1024;
 
-Future<Directory> _library() async => Directory(
+Future<Directory> pluginLibrary() async => Directory(
     '${(await getApplicationSupportDirectory()).path}/RustReach/plugin-inbox');
 
 Future<PluginPackage> inspectPlugin(String path) async {
@@ -127,7 +127,7 @@ class _ManifestSink implements Sink<List<int>> {
 }
 
 Future<void> savePlugin(PluginPackage item, {Directory? directory}) async {
-  final dir = directory ?? await _library();
+  final dir = directory ?? await pluginLibrary();
   await dir.create(recursive: true);
   final target = File('${dir.path}/${item.basename}');
   try {
@@ -145,7 +145,7 @@ Future<void> savePlugin(PluginPackage item, {Directory? directory}) async {
 }
 
 Future<List<PluginPackage>> savedPlugins({Directory? directory}) async {
-  final dir = directory ?? await _library();
+  final dir = directory ?? await pluginLibrary();
   final items = <PluginPackage>[];
   if (!await dir.exists()) return items;
   await for (final file in dir.list(followLinks: false)) {

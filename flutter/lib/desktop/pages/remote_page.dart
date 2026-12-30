@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/gestures.dart' show kPrimaryMouseButton;
 import '../../utils/explorer_drop.dart';
+import '../widgets/display_fx_view.dart';
 import '../../models/inline_drop_transfer.dart';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
@@ -1527,11 +1528,14 @@ class _ImagePaintState extends State<ImagePaint> {
           width: displays[i].width * sizeScale,
           height: displays[i].height * sizeScale,
           child: _trackCursorDisplay(
-            Obx(() => Texture(
-                  textureId: textureId.value,
-                  filterQuality:
-                      isViewOriginal ? FilterQuality.none : FilterQuality.low,
-                )),
+            Obx(() {
+              final image = Texture(
+                textureId: textureId.value,
+                filterQuality:
+                    isViewOriginal ? FilterQuality.none : FilterQuality.low,
+              );
+              return isWindows ? DisplayFxView(image: image) : image;
+            }),
             displays[i],
           ),
         ));
