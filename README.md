@@ -8,9 +8,15 @@ RustReach 适合把自己的 Windows 电脑连起来使用。它保留 RustDesk 
 
 设备列表把电脑名称、在线状态、连接方式和常用操作放在同一张卡片里，打开软件后可以直接搜索设备并发起桌面连接。
 
+<p align="center"><img src="docs/images/home-device-list.png" alt="RustReach 设备列表" width="96%"></p>
+
 进入远程桌面后，顶部工具栏集中放置画质、显示、文件、声音、性能信息和退出会话。性能浮窗可以在不离开画面的情况下查看当前帧率、网络延迟和解码延迟。
 
+<p align="center"><img src="docs/images/home-remote-desktop.png" alt="RustReach 远程桌面" width="96%"></p>
+
 文件传输使用左右双栏布局，本地和远程路径同时可见。选择文件后可以发送到远端，也可以从远端下载到本机，传输队列会显示在页面下方。
+
+<p align="center"><img src="docs/images/home-file-transfer.png" alt="RustReach 双向文件传输" width="96%"></p>
 
 ## 现在可以做什么
 
@@ -26,6 +32,8 @@ RustReach 适合把自己的 Windows 电脑连起来使用。它保留 RustDesk 
 
 Windows 发送端使用单一媒体引擎。支持时优先走 Intel QSV、Direct3D 和硬件 H.264/H.265 编码，硬件条件不满足时保留 VP9 CPU 兼容路径。采集和编码按实际耗时调节节奏，只保留最新待编码画面，避免旧帧堆积把鼠标和键盘拖慢。
 
+**分区传输与图块缓存**。比如往下滚动一行文档，大部分文字只是换了位置。两端都支持分区更新时，控制端可以按移动指令复用上一帧的内容，被控端只补发新露出的部分。切回之前的窗口时，如果某个图块和会话缓存里的内容完全一致，发送缓存编号就能还原它。画面大面积变化或两端参考帧对不上时，自动恢复整帧传输。
+
 接收端使用 D3D11 纹理路径显示画面。拖动窗口或滚动页面时优先把新画面送到控制端，停下来后再补发文字细节。性能浮窗中的预估操作延迟会综合网络、采集、编码、排队和解码时间，但不包含远端应用响应和本地显示器刷新。
 
 ## 默认连接配置和自建服务器
@@ -38,11 +46,43 @@ Windows 发送端使用单一媒体引擎。支持时优先走 Intel QSV、Direc
 
 ## 插件怎么接入
 
-设置里的「插件中心」支持拖入 ZIP，也支持选择 ZIP 文件。导入时会读取根目录的 `plugin.json`，先展示名称、作者、版本、权限和入口，再由用户确认保存。导入只保存原始 ZIP，不解压执行代码，也不会自动授予权限。
+**想用画面增强？** 在控制端打开「设置 → 插件」。如果已经有「画面增强」卡片，直接开启即可。需要单独导入时，按下面三步操作。
 
-插件中心也可以从 GitHub 获取公开发行附件。填写发行页或附件地址后，先检查版本和权限，再确认下载。插件包建议使用独立 Release 附件，便于版本回退和校验。
+1. 下载[画面增强 1.1.1](https://github.com/cckeleke/RustReach/releases/download/v0.1.0-test.5/RustReach-Plugin-display-enhance-1.1.1-Windows-x64.zip)，把 ZIP 拖进插件中心。也可以点「从 GitHub 下载」，粘贴[测试版 5 的发布页地址](https://github.com/cckeleke/RustReach/releases/tag/v0.1.0-test.5)，选择文件名里带 `display-enhance` 的 ZIP。
+2. 在预览里核对来源、版本和插件 ID。看到「已核对画面增强包」后，点「确认导入」。
+3. 在「画面增强」卡片开启插件。远控时打开顶部工具栏的「…」，可以分别调整锐化和补帧。
 
-内置插件随 RustReach 一起提供，每项都有独立开关。关闭插件只隐藏对应入口或停止对应功能，不影响已经建立的远控会话。
+**想自己写插件？** 当前版本支持预览、保存第三方插件包和手动检查更新。导入时只读取清单，声明的权限不会自动生效。客户端目前只运行通过专用校验的画面增强包，第三方 JS 和 DLL 暂无运行接口。
+
+<details>
+<summary>开发者示例 · 写一个能导入的 ZIP 插件包</summary>
+
+新建一个空目录，在里面创建两个文件。把下面的内容以 UTF-8 保存为 `plugin.json`。
+
+```json
+{
+  "id": "demo.hello",
+  "name": "你好，RustReach",
+  "version": "1.0.0",
+  "author": "Demo",
+  "entry": "index.js",
+  "permissions": []
+}
+```
+
+在同一个目录创建 `index.js`，写入一行 `// RustReach import example`。这个文件用于验证入口路径。在该目录打开 PowerShell，运行下面的命令，让两个文件直接位于 ZIP 根目录。
+
+```powershell
+Compress-Archive -Path plugin.json,index.js -DestinationPath demo.hello-1.0.0.zip
+```
+
+把 ZIP 拖进插件中心。预览应显示「你好，RustReach」、版本 `1.0.0`、入口 `index.js` 和「声明权限 无」。确认后可以在「本地插件包」里找到它。
+
+- `id` 用小写字母开头，后面可用小写字母、数字、点、下划线和短横线，总长最多 63 个字符。`display-enhance` 是专用 ID。
+- `entry` 必须指向包内实际存在的非空 `.js` 或 `.dll` 文件。ZIP 最大 32 MiB，清单最大 64 KiB。
+- 发布更新时保留 `id`，把 `version` 改为更高的三段数字，例如 `1.0.1`，重新打包并上传至 GitHub Release 附件。用户可以从「本地插件包」手动检查更新。相同 ID 和版本的包会被跳过。
+
+</details>
 
 ## 相对常见远控软件的优势
 
