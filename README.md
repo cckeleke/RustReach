@@ -8,15 +8,9 @@ RustReach 适合把自己的 Windows 电脑连起来使用。它保留 RustDesk 
 
 设备列表把电脑名称、在线状态、连接方式和常用操作放在同一张卡片里，打开软件后可以直接搜索设备并发起桌面连接。
 
-<p align="center"><img src="docs/images/home-device-list.png" alt="RustReach 设备列表" width="96%"></p>
-
 进入远程桌面后，顶部工具栏集中放置画质、显示、文件、声音、性能信息和退出会话。性能浮窗可以在不离开画面的情况下查看当前帧率、网络延迟和解码延迟。
 
-<p align="center"><img src="docs/images/home-remote-desktop.png" alt="RustReach 远程桌面" width="96%"></p>
-
 文件传输使用左右双栏布局，本地和远程路径同时可见。选择文件后可以发送到远端，也可以从远端下载到本机，传输队列会显示在页面下方。
-
-<p align="center"><img src="docs/images/home-file-transfer.png" alt="RustReach 双向文件传输" width="96%"></p>
 
 ## 现在可以做什么
 
