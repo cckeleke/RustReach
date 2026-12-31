@@ -41,14 +41,6 @@ Windows 发送端使用单一媒体引擎。支持时优先走 Intel QSV、Direc
 
 这些优势主要体现在 Windows 单人单屏、硬件编码可用的场景。没有证据证明它在所有设备、网络和游戏画面下都比商业软件更快。
 
-## 界面预览
-
-![远控工具栏与桌面小窗](https://raw.githubusercontent.com/cckeleke/RustReach/main/screenshots/remote-toolbar.png)
-
-![画质与帧率面板](https://raw.githubusercontent.com/cckeleke/RustReach/main/screenshots/quality-panel.png)
-
-![性能浮窗](https://raw.githubusercontent.com/cckeleke/RustReach/main/screenshots/performance-panel.png)
-
 ## 当前版本
 
 最新 Windows x64 测试版是 [v0.1.0-test.5](https://github.com/cckeleke/RustReach/releases/tag/v0.1.0-test.5)。
